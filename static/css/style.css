@@ -878,3 +878,17 @@ body.light-theme #historyCountBadge {
     color: #4f46e5 !important;
   }
 }
+
+
+/* Browser UI on phones */
+.uvd-phone [data-pc-control] {
+  display: none !important;
+}
+
+.uvd-phone #mobileBottomNav {
+  display: flex;
+}
+
+.uvd-phone body {
+  padding-bottom: calc(75px + env(safe-area-inset-bottom, 0px));
+}

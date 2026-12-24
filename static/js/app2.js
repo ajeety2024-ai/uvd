@@ -8,6 +8,8 @@
  * ============================================================================
  */
 
+const phoneWebUI = document.documentElement.classList.contains('uvd-phone');
+
 window._UVD_AUTHOR_SIGNATURE = Object.freeze({
   software: "UVD - Universal Video Downloader",
   author: "Ajeet Yadav",
@@ -751,13 +753,17 @@ function setupEventListeners() {
   pasteBtn.addEventListener('click', async () => {
     try {
       let text = '';
-      try {
-        const res = await fetch('/api/clipboard');
-        if (res.ok) {
-          const data = await res.json();
-          text = data.text || '';
-        }
-      } catch (e) {}
+      if (phoneWebUI) {
+        text = await navigator.clipboard?.readText() || '';
+      } else {
+        try {
+          const res = await fetch('/api/clipboard');
+          if (res.ok) {
+            const data = await res.json();
+            text = data.text || '';
+          }
+        } catch (e) {}
+      }
 
       if (text && text.trim()) {
         urlInput.value = text.trim();
@@ -1602,7 +1608,7 @@ async function startNextQueueItem() {
     minimizeDownloadManagerModal();
 
     // Auto Shutdown PC if enabled in settings
-    if (appSettings.auto_shutdown) {
+    if (!phoneWebUI && appSettings.auto_shutdown) {
       fetch('/api/system/shutdown', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1758,7 +1764,11 @@ function pollActiveDownload(taskId, item) {
           setTimeout(() => {
             try { document.body.removeChild(a); } catch(e){}
           }, 1000);
-          showAppToast("Video automatically saved to phone storage!", "Download Complete", "success");
+          if (phoneWebUI) {
+            showAppToast("Check your browser downloads. If it didn't start, use Save in Library.", "Download Requested", "info");
+          } else {
+            showAppToast("Video automatically saved to phone storage!", "Download Complete", "success");
+          }
         } else if (data.download_url) {
           const a = document.createElement('a');
           a.href = data.download_url;
@@ -2519,7 +2529,7 @@ function renderFilteredHistoryList() {
   } else {
     if (noResultsEl) noResultsEl.classList.add('hidden');
 
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth < 768;
+    const isMobile = phoneWebUI || window.innerWidth < 768;
 
     filtered.forEach(item => {
       const row = document.createElement('div');
@@ -2576,7 +2586,7 @@ function renderFilteredHistoryList() {
           </button>
           
           ${isMobile ? `
-          <a href="/api/file?filename=${encodeURIComponent(item.name)}&download=1" download="${item.name}" class="btn-save-phone px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/30 rounded-xl text-xs font-semibold flex items-center space-x-1 transition-all" title="Save directly to phone gallery" onclick="event.stopPropagation()">
+          <a href="/api/file?filename=${encodeURIComponent(item.name)}&download=1" download="${item.name}" class="btn-save-phone px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/30 rounded-xl text-xs font-semibold flex items-center space-x-1 transition-all" title="${phoneWebUI ? 'Download to this device' : 'Save directly to phone gallery'}" onclick="event.stopPropagation()">
             <svg class="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
             <span>Save</span>
           </a>
@@ -2587,7 +2597,7 @@ function renderFilteredHistoryList() {
           </button>
           `}
 
-          <button class="btn-delete px-3 py-1.5 bg-red-600/20 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/30 rounded-xl text-xs font-semibold flex items-center space-x-1 transition-all cursor-pointer" title="Delete File from Disk">
+          <button data-pc-control class="btn-delete px-3 py-1.5 bg-red-600/20 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/30 rounded-xl text-xs font-semibold flex items-center space-x-1 transition-all cursor-pointer" title="Delete File from Disk">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="17" x2="14" y2="11"></line></svg>
             <span>Delete</span>
           </button>
@@ -2902,6 +2912,8 @@ async function initSettings() {
       if (modalCurrentVersion) modalCurrentVersion.textContent = 'v2.1.0';
     }
 
+    if (phoneWebUI) return;
+
     // Fetch local network info for Android Mobile connect
     try {
       const netRes = await fetch('/api/network-info');
@@ -3156,7 +3168,7 @@ async function checkClipboardForVideoLinks() {
   } catch (e) {}
 }
 
-window.addEventListener('focus', checkClipboardForVideoLinks);
+if (!phoneWebUI) window.addEventListener('focus', checkClipboardForVideoLinks);
 
 if (clipboardCloseBtn) {
   clipboardCloseBtn.addEventListener('click', () => {
