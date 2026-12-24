@@ -652,6 +652,54 @@ function initMobileBottomNav() {
   }
 }
 
+function readSharedMediaLink() {
+  const sharedPage = new URL(location.href);
+  const fields = ['uvd_share_url', 'uvd_share_text', 'uvd_share_title'];
+  if (!fields.some(field => sharedPage.searchParams.has(field))) return;
+
+  const values = fields.map(field => sharedPage.searchParams.get(field) || '');
+  fields.forEach(field => sharedPage.searchParams.delete(field));
+  history.replaceState(history.state, '', sharedPage);
+
+  for (const value of values) {
+    for (const match of value.matchAll(/https?:\/\/[^\s<>"\u201c\u201d]+/gi)) {
+      // Share text can put a link in parentheses or at the end of a sentence.
+      const address = match[0].replace(/[.,!;\])}]+$/, '');
+      try {
+        const url = new URL(address);
+        if (url.hostname && !url.username && !url.password) return url;
+      } catch {
+        // Try the next URL if the shared text contained a malformed address.
+      }
+    }
+  }
+  return null;
+}
+
+function openSharedMedia() {
+  const link = readSharedMediaLink();
+  if (link === undefined) return;
+  if (!link) {
+    showAppToast('The shared item did not include a video link.', 'Share to UVD', 'warning');
+    return;
+  }
+
+  urlInput.value = link.href;
+  const supportedSites = [
+    'youtube.com', 'youtu.be', 'instagram.com', 'facebook.com', 'fb.watch',
+    'tiktok.com', 'x.com', 'twitter.com', 'reddit.com', 'redd.it', 'pinterest.com',
+    'pin.it', 'threads.net', 'threads.com', 'twitch.tv', 'vimeo.com', 'linkedin.com',
+    'snapchat.com', 'dailymotion.com', 'dai.ly',
+  ];
+  const knownSite = supportedSites.some(site => link.hostname === site || link.hostname.endsWith('.' + site));
+  const installed = matchMedia('(display-mode: standalone)').matches;
+  if (installed && knownSite && link.protocol === 'https:' && !link.port) {
+    fetchMediaInfo(link.href);
+  } else {
+    showAppToast('Tap Fetch Media to see the available formats.', 'Shared link received', 'info');
+  }
+}
+
 async function bootApp() {
   try { setupEventListeners(); } catch (e) { console.error('setupEventListeners error:', e); }
   try { initTheme(); } catch (e) { console.error('initTheme error:', e); }
@@ -671,6 +719,7 @@ async function bootApp() {
   }).catch(() => {});
 
   try { registerPWA(); } catch (e) { console.error('registerPWA error:', e); }
+  openSharedMedia();
 }
 
 if (document.readyState === 'loading') {

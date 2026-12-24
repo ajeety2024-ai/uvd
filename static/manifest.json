@@ -6,7 +6,11 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "display_override": ["standalone", "minimal-ui", "browser"],
+  "display_override": [
+    "standalone",
+    "minimal-ui",
+    "browser"
+  ],
   "background_color": "#090d16",
   "theme_color": "#090d16",
   "icons": [
@@ -28,5 +32,14 @@
       "type": "image/png",
       "purpose": "maskable"
     }
-  ]
+  ],
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "title": "uvd_share_title",
+      "text": "uvd_share_text",
+      "url": "uvd_share_url"
+    }
+  }
 }
