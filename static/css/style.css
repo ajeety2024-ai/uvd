@@ -689,6 +689,86 @@ body.light-theme #authModal #userProfileEmail {
   transform: translateY(-1px);
 }
 
+/* Keep the queue labels and action buttons readable in light mode. */
+body.light-theme #modalQueueItemsList span.bg-indigo-950\/80 {
+  background: #e0e7ff !important;
+  color: #312e81 !important;
+  border-color: #a5b4fc !important;
+  animation: none;
+}
+
+body.light-theme #modalQueueItemsList span.bg-rose-950\/60 {
+  background: #ffe4e6 !important;
+  color: #881337 !important;
+  border-color: #fda4af !important;
+}
+
+body.light-theme #modalQueueItemsList span.bg-amber-950\/60 {
+  background: #fef3c7 !important;
+  color: #78350f !important;
+  border-color: #fcd34d !important;
+}
+
+body.light-theme #modalQueueItemsList span.bg-emerald-950\/60 {
+  background: #dcfce7 !important;
+  color: #14532d !important;
+  border-color: #86efac !important;
+}
+
+body.light-theme #modalQueueItemsList span.bg-slate-800 {
+  background: #e2e8f0 !important;
+  color: #334155 !important;
+}
+
+body.light-theme #downloadManagerModal :is(#modalDoneBtn, button.bg-indigo-600) {
+  color: #fff !important;
+  background-color: #4338ca !important;
+}
+
+body.light-theme #downloadManagerModal :is(#modalDoneBtn, button.bg-indigo-600):hover {
+  background-color: #3730a3 !important;
+}
+
+body.light-theme #modalQueueItemsList button.bg-rose-600 {
+  color: #fff !important;
+  background-color: #be123c !important;
+}
+
+body.light-theme #modalQueueItemsList button.bg-rose-600:hover {
+  background-color: #9f1239 !important;
+}
+
+body.light-theme #activePauseResumeBtn {
+  color: #fff !important;
+  background-color: #92400e !important;
+}
+
+body.light-theme #activePauseResumeBtn:hover {
+  background-color: #78350f !important;
+}
+
+body.light-theme #activePauseResumeBtn.bg-emerald-600 {
+  background-color: #047857 !important;
+}
+
+body.light-theme #activePauseResumeBtn.bg-emerald-600:hover {
+  background-color: #065f46 !important;
+}
+
+body.light-theme #modalQueueItemsList button.bg-emerald-600\/30 {
+  background-color: #dcfce7 !important;
+  color: #14532d !important;
+}
+
+body.light-theme #modalQueueItemsList button.bg-emerald-600\/30:hover {
+  background-color: #bbf7d0 !important;
+}
+
+body.light-theme #downloadManagerModal button:focus-visible {
+  outline: 2px solid #4338ca;
+  outline-offset: 2px;
+}
+
 /* Light Theme overrides for new Dashboard components */
 body.light-theme #dropzoneEmptyState {
   background-color: #f8fafc !important;
