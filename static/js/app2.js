@@ -10,6 +10,13 @@
 
 const phoneWebUI = document.documentElement.classList.contains('uvd-phone');
 
+function escapeMediaText(value) {
+  return String(value ?? '').replace(/[&<>"']/g, character => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[character]);
+}
+
+
 window._UVD_AUTHOR_SIGNATURE = Object.freeze({
   software: "UVD - Universal Video Downloader",
   author: "Ajeet Yadav",
@@ -1246,7 +1253,7 @@ function renderSingleMediaInfo(data) {
           <div class="format-content p-3 rounded-xl border border-slate-700/60 bg-slate-800/40 hover:bg-slate-800/80 transition-all flex items-center justify-between pointer-events-none">
             <div class="flex items-center space-x-3">
               <div class="w-8 h-8 rounded-lg bg-indigo-500/20 text-indigo-400 flex items-center justify-center font-bold text-xs">
-                ${opt.height ? opt.height + 'p' : 'HD'}
+                ${opt.height ? opt.height + 'p' : 'Auto'}
               </div>
               <div>
                 <div class="font-semibold text-sm text-slate-100">${opt.quality}</div>
@@ -2037,7 +2044,7 @@ function renderModalQueueList() {
     if (item.status === 'completed') {
       statusPill = `<span class="text-[10px] font-bold text-emerald-400 bg-emerald-950/60 border border-emerald-500/30 px-2 py-0.5 rounded-full flex items-center space-x-1"><i data-lucide="check" class="w-3 h-3"></i><span>Done</span></span>`;
       actionButtons = `
-        <button onclick="window.playSavedFile('${item.filename || item.title}')" class="px-2.5 py-1 bg-emerald-600/30 hover:bg-emerald-600/60 text-emerald-300 border border-emerald-500/30 rounded-lg text-xs font-bold flex items-center space-x-1">
+        <button onclick="window.playSavedFile(${escapeMediaText(JSON.stringify(item.filename || item.title))})" class="px-2.5 py-1 bg-emerald-600/30 hover:bg-emerald-600/60 text-emerald-300 border border-emerald-500/30 rounded-lg text-xs font-bold flex items-center space-x-1">
           <i data-lucide="play" class="w-3 h-3"></i>
           <span>Play</span>
         </button>
@@ -2099,7 +2106,7 @@ function renderModalQueueList() {
           <span class="absolute top-0.5 left-0.5 bg-indigo-600 text-white font-bold text-[8px] px-1 rounded">#${item.index || 1}</span>
         </div>
         <div class="overflow-hidden">
-          <h5 class="text-xs font-bold text-slate-100 truncate">${item.title}</h5>
+          <h5 class="text-xs font-bold text-slate-100 truncate">${escapeMediaText(item.title)}</h5>
           <div class="flex items-center space-x-2 text-[10px] text-slate-400 mt-0.5">
             <span>${item.duration || '--:--'}</span>
             <span>•</span>
@@ -2165,7 +2172,7 @@ function renderPlaylistItems() {
           <span class="absolute top-1 left-1 bg-indigo-600/90 text-white text-[9px] px-1 rounded font-bold">#${item.index}</span>
         </div>
         <div class="overflow-hidden mr-2">
-          <h4 class="text-xs sm:text-sm font-semibold text-slate-100 truncate mb-0.5" title="${item.title}">${item.title}</h4>
+          <h4 class="text-xs sm:text-sm font-semibold text-slate-100 truncate mb-0.5" title="${escapeMediaText(item.title)}">${escapeMediaText(item.title)}</h4>
           <div class="flex items-center space-x-2 text-[11px] text-slate-400">
             <span>${item.uploader}</span>
             <span>•</span>
@@ -2238,7 +2245,7 @@ async function loadSavedPlaylists() {
             <img src="${pl.thumbnail || ''}" class="w-full h-full object-cover">
           </div>
           <div class="truncate">
-            <div class="text-xs sm:text-sm font-bold text-slate-100 truncate">${pl.title}</div>
+            <div class="text-xs sm:text-sm font-bold text-slate-100 truncate">${escapeMediaText(pl.title)}</div>
             <div class="text-[11px] text-slate-400">${pl.uploader} • <span class="font-semibold text-indigo-400">${downloaded} of ${total} downloaded</span></div>
           </div>
         </div>
@@ -2453,7 +2460,7 @@ function renderPanelActiveTasks() {
             <img src="${item.thumbnail || 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=600&auto=format&fit=crop&q=80'}" class="w-full h-full object-cover">
           </div>
           <div class="truncate">
-            <div class="text-xs sm:text-sm font-bold text-white truncate">${item.title || 'Downloading Video'}</div>
+            <div class="text-xs sm:text-sm font-bold text-white truncate">${escapeMediaText(item.title || 'Downloading Video')}</div>
             <div class="text-[11px] ${isError ? 'text-rose-300' : (isPaused ? 'text-amber-300' : 'text-indigo-300')} font-mono mt-0.5 flex items-center space-x-2">
               <span>${speed}</span>
               <span>•</span>
@@ -2625,8 +2632,8 @@ function renderFilteredHistoryList() {
         <div class="flex items-center space-x-3 overflow-hidden mr-2">
           ${thumbHtml}
           <div class="truncate">
-            <div class="title-trigger text-xs sm:text-sm font-semibold text-slate-100 truncate hover:text-indigo-400 transition-colors" title="${item.title || item.name}">
-              ${item.title || item.name}
+            <div class="title-trigger text-xs sm:text-sm font-semibold text-slate-100 truncate hover:text-indigo-400 transition-colors" title="${escapeMediaText(item.title || item.name)}">
+              ${escapeMediaText(item.title || item.name)}
             </div>
             <div class="text-[10px] text-slate-400 font-mono mt-0.5 flex items-center space-x-2">
               <span>${item.size}</span>

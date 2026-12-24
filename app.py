@@ -17,6 +17,8 @@ import time
 import shutil
 import asyncio
 import hashlib
+from html import unescape
+from html.parser import HTMLParser
 import sqlite3
 import subprocess
 import urllib.parse
@@ -520,6 +522,33 @@ def detect_platform(url: str) -> Dict[str, str]:
 
     return {"name": "Universal Web Video", "icon": "video", "color": "#6366F1"}
 
+MP3_BITRATES = (320, 192, 128)
+
+
+def mp3_bitrate(format_id: str) -> int:
+    return next((rate for rate in MP3_BITRATES if format_id == f"mp3-{rate}"), 320)
+
+
+class MediaTitleParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.social_titles = {}
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "meta":
+            values = dict(attrs)
+            name = values.get("property") or values.get("name")
+            if name in {"og:title", "twitter:title"} and values.get("content"):
+                self.social_titles[name] = values["content"]
+
+
+def is_imdb_video(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    return parsed.hostname in {"imdb.com", "www.imdb.com", "m.imdb.com"} and bool(
+        re.match(r"^/(?:video/(?:imdb/)?|videoplayer/)vi\d+(?:/|$)", parsed.path)
+    )
+
+
 def sniff_generic_web_media(url: str) -> Optional[Dict[str, Any]]:
     """
     Scans a generic web page or movie site for HTML5 video tags, M3U8 streams,
@@ -547,19 +576,25 @@ def sniff_generic_web_media(url: str) -> Optional[Dict[str, Any]]:
             "site_name": site_name
         }
 
-    # Web Page HTML Scraper & Deep Media Link Extractor
+    # Handle IMDb specific URLs by converting to embed page URL for stream extraction
+    fetch_target_url = clean_url
+    if is_imdb_video(clean_url) and "/embed" not in clean_url.lower():
+        imdb_id_match = re.search(r'(vi\d+)', clean_url, re.IGNORECASE)
+        if imdb_id_match:
+            fetch_target_url = f"https://www.imdb.com/video/imdb/{imdb_id_match.group(1)}/imdb/embed"
+
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.5",
     }
-    parsed = urllib.parse.urlparse(clean_url)
+    parsed = urllib.parse.urlparse(fetch_target_url)
     if parsed.netloc:
         headers["Referer"] = f"{parsed.scheme}://{parsed.netloc}/"
 
     try:
-        req = urllib.request.Request(clean_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=6) as response:
+        req = urllib.request.Request(fetch_target_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=10) as response:
             if response.status != 200:
                 return None
             html_text = response.read().decode('utf-8', errors='ignore')
@@ -568,10 +603,62 @@ def sniff_generic_web_media(url: str) -> Optional[Dict[str, Any]]:
 
     site_name = parsed.netloc.replace('www.', '').capitalize() or "Web Video"
     title_match = re.search(r'<title[^>]*>(.*?)</title>', html_text, re.IGNORECASE | re.DOTALL)
-    page_title = title_match.group(1).strip() if title_match else site_name
-    page_title = re.sub(r'[\r\n\t]+', ' ', page_title)[:80].strip()
+    parser = MediaTitleParser()
+    parser.feed(html_text)
+    page_title = (
+        parser.social_titles.get("og:title") or parser.social_titles.get("twitter:title")
+        or (title_match.group(1) if title_match else site_name)
+    )
+    page_title = re.sub(r"\s*[|–-]\s*IMDb\s*$", "", unescape(page_title), flags=re.IGNORECASE).strip()
+    page_title = re.sub(r'[\r\n\t]+', ' ', page_title)[:240 if is_imdb_video(clean_url) else 80].strip()
 
-    # 1. Search for HLS .m3u8 links
+    # 1. Next.js / React State JSON Extractor (__NEXT_DATA__)
+    next_data_match = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html_text, re.DOTALL)
+    if next_data_match:
+        try:
+            next_json = json.loads(next_data_match.group(1))
+            if is_imdb_video(clean_url):
+                props = next_json.get("props", {}).get("pageProps", {})
+                video = props.get("videoEmbedPlaybackData") or props.get("videoPlaybackData", {}).get("video") or {}
+                formats = []
+                for stream in video.get("playbackURLs") or []:
+                    if not isinstance(stream, dict):
+                        continue
+                    label = (stream.get("displayName") or {}).get("value") or ""
+                    height = re.fullmatch(r"(\d{3,4})p", label, re.IGNORECASE)
+                    media_url = stream.get("url") or ""
+                    parsed_media = urllib.parse.urlparse(media_url)
+                    if parsed_media.scheme != "https" or parsed_media.hostname != "imdb-video.media-imdb.com":
+                        continue
+                    if not parsed_media.path.lower().endswith(".mp4") or not (height or label == "SD"):
+                        continue
+                    formats.append({
+                        "format_id": f"imdb-{label.lower()}", "url": media_url,
+                        "height": int(height[1]) if height else 0,
+                        "format_note": label, "ext": "mp4", "vcodec": "unknown",
+                    })
+                if formats:
+                    return {
+                        "title": page_title, "stream_url": formats[0]["url"],
+                        "formats": formats, "is_direct": True, "ext": "mp4", "site_name": site_name,
+                    }
+            # Recursively search JSON string for m3u8 or mp4 URLs
+            json_str = json.dumps(next_json)
+            json_urls = re.findall(r'https?://[^\s"\'<>]+\.(?:m3u8|mp4)[^\s"\'<>]*', json_str, re.IGNORECASE)
+            if json_urls:
+                first_url = json_urls[0]
+                ext = "m3u8" if ".m3u8" in first_url.lower() else "mp4"
+                return {
+                    "title": page_title,
+                    "stream_url": first_url,
+                    "is_direct": True,
+                    "ext": ext,
+                    "site_name": site_name
+                }
+        except Exception:
+            pass
+
+    # 2. Search for HLS .m3u8 links
     m3u8_matches = re.findall(r'https?://[^\s"\'<>]+\.m3u8[^\s"\'<>]*', html_text, re.IGNORECASE)
     if m3u8_matches:
         return {
@@ -582,7 +669,18 @@ def sniff_generic_web_media(url: str) -> Optional[Dict[str, Any]]:
             "site_name": site_name
         }
 
-    # 2. Search for direct HTML5 video / source tags
+    # 3. Search for direct MP4 links in JS variables or attributes
+    mp4_matches = re.findall(r'https?://[^\s"\'<>]+\.mp4[^\s"\'<>]*', html_text, re.IGNORECASE)
+    if mp4_matches:
+        return {
+            "title": page_title,
+            "stream_url": mp4_matches[0],
+            "is_direct": True,
+            "ext": "mp4",
+            "site_name": site_name
+        }
+
+    # 4. Search for direct HTML5 video / source tags
     source_matches = re.findall(r'<source[^>]+src=["\']([^"\']+)["\']', html_text, re.IGNORECASE)
     video_matches = re.findall(r'<video[^>]+src=["\']([^"\']+)["\']', html_text, re.IGNORECASE)
     all_sources = source_matches + video_matches
@@ -600,7 +698,7 @@ def sniff_generic_web_media(url: str) -> Optional[Dict[str, Any]]:
                 "site_name": site_name
             }
 
-    # 3. Search for embedded IFrame video players (StreamTape, FileMoon, MixDrop, Voe, DoodStream, etc.)
+    # 5. Search for embedded IFrame video players (StreamTape, FileMoon, MixDrop, Voe, DoodStream, etc.)
     iframe_matches = re.findall(r'<iframe[^>]+src=["\']([^"\']+)["\']', html_text, re.IGNORECASE)
     for iframe_src in iframe_matches:
         if iframe_src.startswith('//'):
@@ -704,7 +802,9 @@ async def get_media_info(payload: InfoRequest):
         except Exception as primary_err:
             # Fallback to Deep Web Sniffer if primary yt_dlp extraction failed
             sniffed = sniff_generic_web_media(url)
-            if sniffed and sniffed.get("stream_url"):
+            if sniffed and sniffed.get("formats"):
+                info = {"title": sniffed["title"], "formats": sniffed["formats"], "uploader": sniffed["site_name"]}
+            elif sniffed and sniffed.get("stream_url"):
                 target_stream = sniffed["stream_url"]
                 def extract_sniffed():
                     custom_opts = get_base_ydl_opts()
@@ -720,44 +820,18 @@ async def get_media_info(payload: InfoRequest):
                 try:
                     info = await loop.run_in_executor(None, extract_sniffed)
                     if info:
-                        if sniffed.get("title") and info.get('title') in ['video', 'Watch', 'index', None, '']:
-                            info['title'] = sniffed["title"]
+                        fallback_title = sniffed.get("title")
+                        if fallback_title and (is_imdb_video(url) or info.get("title") in {"video", "Watch", "index", None, ""}):
+                            info["title"] = fallback_title
                 except Exception:
-                    # Synthetic info payload for direct stream or m3u8
                     info = {
                         "title": sniffed.get("title") or "Web Video Stream",
-                        "uploader": sniffed.get("site_name") or platform['name'],
-                        "duration": 0,
-                        "thumbnail": "",
-                        "formats": [
-                            {
-                                "format_id": "best",
-                                "url": sniffed["stream_url"],
-                                "ext": sniffed.get("ext", "mp4"),
-                                "height": 1080,
-                                "vcodec": "h264",
-                                "acodec": "aac",
-                                "tbr": 2500
-                            },
-                            {
-                                "format_id": "720p",
-                                "url": sniffed["stream_url"],
-                                "ext": sniffed.get("ext", "mp4"),
-                                "height": 720,
-                                "vcodec": "h264",
-                                "acodec": "aac",
-                                "tbr": 1200
-                            },
-                            {
-                                "format_id": "480p",
-                                "url": sniffed["stream_url"],
-                                "ext": sniffed.get("ext", "mp4"),
-                                "height": 480,
-                                "vcodec": "h264",
-                                "acodec": "aac",
-                                "tbr": 600
-                            }
-                        ]
+                        "uploader": sniffed.get("site_name") or platform["name"],
+                        "formats": [{
+                            "format_id": "best",
+                            "url": target_stream,
+                            "ext": sniffed.get("ext") or "mp4",
+                        }],
                     }
             if not info:
                 raise primary_err
@@ -812,7 +886,7 @@ async def get_media_info(payload: InfoRequest):
             }
 
         # Single video
-        title = info.get('title', 'Social Media Video')
+        title = unescape(info.get('title') or 'Social Media Video').strip()
         thumbnail = info.get('thumbnail') or (info.get('thumbnails')[-1]['url'] if info.get('thumbnails') else '')
         duration = info.get('duration') or 0
         uploader = info.get('uploader') or info.get('channel') or platform['name']
@@ -820,7 +894,11 @@ async def get_media_info(payload: InfoRequest):
 
         formats = info.get('formats', [])
         video_options = []
-        audio_options = []
+        if is_imdb_video(url):
+            for stream in formats:
+                label = re.fullmatch(r"(\d{3,4})p", str(stream.get("format_id") or ""), re.IGNORECASE)
+                if label and not stream.get("height"):
+                    stream["height"] = int(label[1])
 
         # Find all available distinct video heights
         available_heights = sorted(
@@ -831,17 +909,25 @@ async def get_media_info(payload: InfoRequest):
             reverse=True
         )
 
+        if is_imdb_video(url):
+            by_quality = {}
+            for stream in formats:
+                if str(stream.get("format_id") or "").startswith("imdb-"):
+                    label = stream["format_note"]
+                    by_quality[label] = {
+                        "format_id": stream["format_id"], "height": stream["height"],
+                        "quality": label, "ext": "mp4", "size": "Size unknown", "is_audio": False,
+                    }
+            video_options.extend(sorted(by_quality.values(), key=lambda option: option["height"], reverse=True))
+
         with yt_dlp.YoutubeDL(ydl_opts) as ydl_inst:
-            for h in available_heights:
+            for h in ([] if video_options else available_heights):
                 fmt_spec = (
                     f"bestvideo[height={h}][vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
                     f"bestvideo[height={h}][vcodec^=avc1]+bestaudio/"
                     f"bestvideo[height={h}]+bestaudio[acodec^=mp4a]/"
                     f"bestvideo[height={h}]+bestaudio/"
-                    f"best[height={h}]/"
-                    f"bestvideo[height<={h}][vcodec^=avc1]+bestaudio/"
-                    f"bestvideo[height<={h}]+bestaudio/"
-                    f"best"
+                    f"best[height={h}]/bestvideo[height={h}]"
                 )
                 try:
                     selector = ydl_inst.build_format_selector(fmt_spec)
@@ -933,7 +1019,7 @@ async def get_media_info(payload: InfoRequest):
                 reverse=True
             )
             for f in candidate_formats:
-                h = f.get('height') or 720
+                h = f.get('height') or 0
                 key = f"{h}p"
                 if key not in seen_res:
                     seen_res.add(key)
@@ -941,12 +1027,12 @@ async def get_media_info(payload: InfoRequest):
                     if not sz and duration and duration > 0:
                         closest_h = min(res_bitrates.keys(), key=lambda k: abs(k - h))
                         sz = int((res_bitrates[closest_h] * 1024 / 8) * duration)
-                    sz_str = format_bytes(sz) if sz > 0 else estimate_video_size(h, duration)
+                    sz_str = format_bytes(sz) if sz > 0 else (estimate_video_size(h, duration) if h else "Size unknown")
                     f_id = f.get('format_id') or 'best'
                     video_options.append({
                         'format_id': f_id,
                         'height': h,
-                        'quality': f"{h}p HD" if h >= 720 else f"{h}p SD",
+                        'quality': f"{h}p" if h else "Source quality (resolution unknown)",
                         'ext': 'mp4',
                         'size': sz_str,
                         'raw_bytes': sz,
@@ -954,66 +1040,18 @@ async def get_media_info(payload: InfoRequest):
                     })
             video_options.sort(key=lambda x: x['height'], reverse=True)
 
-        if not video_options:
-            video_options.append({
-                'format_id': 'best',
-                'height': 1080,
-                'quality': '1080p Full HD (Best)',
-                'ext': 'mp4',
-                'size': estimate_video_size(1080, duration),
-                'raw_bytes': int(((2200 + 128) * 1024 / 8) * duration) if duration else 0,
-                'is_audio': False
-            })
-            video_options.append({
-                'format_id': 'best',
-                'height': 720,
-                'quality': '720p HD',
-                'ext': 'mp4',
-                'size': estimate_video_size(720, duration),
-                'raw_bytes': int(((1000 + 128) * 1024 / 8) * duration) if duration else 0,
-                'is_audio': False
-            })
-
-        # Monotonic size hierarchy guarantee: Higher resolution MUST NOT have smaller size than lower resolution
-        if video_options:
-            video_options.sort(key=lambda x: x['height'])  # Lowest to highest (e.g. 144p -> 1080p)
-            running_min_bytes = 0
-            for opt in video_options:
-                b = opt.get('raw_bytes', 0)
-                if b < running_min_bytes:
-                    # Higher resolution had a smaller size reported than a lower resolution!
-                    # Enforce realistic scaling (at least 20% larger than the lower resolution)
-                    scaled = int(running_min_bytes * 1.25)
-                    opt['raw_bytes'] = scaled
-                    opt['size'] = format_bytes(scaled)
-                    running_min_bytes = scaled
-                else:
-                    running_min_bytes = max(running_min_bytes, b)
-            # Re-sort descending (highest resolution first: 1080p -> 720p -> 480p...)
-            video_options.sort(key=lambda x: x['height'], reverse=True)
-
-        # Audio options
-        audio_options.append({
-            'format_id': 'bestaudio/best',
-            'quality': 'MP3 (Highest Quality 320kbps)',
-            'ext': 'mp3',
-            'size': estimate_audio_size(duration, 320),
-            'is_audio': True
-        })
-        audio_options.append({
-            'format_id': 'bestaudio/best',
-            'quality': 'MP3 (Standard 192kbps)',
-            'ext': 'mp3',
-            'size': estimate_audio_size(duration, 192),
-            'is_audio': True
-        })
-        audio_options.append({
-            'format_id': 'bestaudio/best',
-            'quality': 'MP3 (Compact 128kbps)',
-            'ext': 'mp3',
-            'size': estimate_audio_size(duration, 128),
-            'is_audio': True
-        })
+        audio_options = [
+            {
+                "format_id": f"mp3-{rate}",
+                "quality": f"MP3 ({rate} kbps)",
+                "ext": "mp3",
+                "size": estimate_audio_size(duration, rate),
+                "is_audio": True,
+            }
+            for rate in MP3_BITRATES
+        ] if (info.get("acodec") not in (None, "none") or any(
+            stream.get("acodec") != "none" for stream in formats
+        )) else []
 
         # Check if already downloaded in local library / disk
         existing_file = None
@@ -1267,36 +1305,37 @@ def download_worker(
 
     # Audio & Video Postprocessors
     if is_audio:
-        ydl_opts.update({
-            'format': 'bestaudio/best',
-            'writethumbnail': True,
-            'postprocessors': [
-                {
-                    'key': 'FFmpegExtractAudio',
-                    'preferredcodec': 'mp3',
-                    'preferredquality': '320',
-                },
-                {
-                    'key': 'FFmpegMetadata',
-                    'add_metadata': True,
-                },
-                {
-                    'key': 'EmbedThumbnail',
-                    'already_have_thumbnail': False,
-                }
-            ],
-        })
+        ydl_opts.update({'format': 'bestaudio/best', 'writethumbnail': True})
+
+        from yt_dlp.postprocessor import EmbedThumbnailPP, FFmpegMetadataPP, FFmpegPostProcessor
+
+        class MP3BitratePP(FFmpegPostProcessor):
+            def run(self, info):
+                original = Path(info["filepath"])
+                output = original.with_suffix(".mp3")
+                temp = output.with_suffix(".uvd-temp.mp3")
+                try:
+                    self.run_ffmpeg(str(original), str(temp), [
+                        "-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-ar", "44100",
+                        "-b:a", f"{mp3_bitrate(format_id)}k",
+                    ])
+                    os.replace(temp, output)
+                finally:
+                    temp.unlink(missing_ok=True)
+                info.update(filepath=str(output), ext="mp3")
+                return ([] if original == output else [str(original)]), info
+
     else:
         if format_id == 'best':
             ydl_opts['format'] = 'best[ext=mp4][vcodec^=avc1]/bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[vcodec^=avc1]+bestaudio/bestvideo+bestaudio/best'
         elif '+bestaudio' in format_id or 'bestvideo' in format_id:
-            if 'vcodec' not in format_id:
+            if 'vcodec' not in format_id and '[height=' not in format_id:
                 v_part = format_id.split('+')[0]
                 ydl_opts['format'] = f"best[ext=mp4][vcodec^=avc1]/{v_part}[vcodec^=avc1]+bestaudio[acodec^=mp4a]/{v_part}[vcodec^=avc1]+bestaudio/{format_id}/best"
             else:
                 ydl_opts['format'] = format_id
         else:
-            ydl_opts['format'] = f"best[ext=mp4][vcodec^=avc1]/{format_id}+bestaudio[acodec^=mp4a]/{format_id}+bestaudio/{format_id}/best"
+            ydl_opts['format'] = f"{format_id}+bestaudio/{format_id}"
         ydl_opts['merge_output_format'] = 'mp4'
         ydl_opts['postprocessor_args'] = {
             'Merger': ['-c:v', 'copy', '-c:a', 'aac', '-movflags', '+faststart']
@@ -1305,16 +1344,29 @@ def download_worker(
     def extract(target_url, options):
         check_download_control(task_id)
         with yt_dlp.YoutubeDL(options) as downloader:
+            if is_audio:
+                downloader.add_post_processor(MP3BitratePP(downloader))
+                downloader.add_post_processor(FFmpegMetadataPP(downloader, add_metadata=True))
+                downloader.add_post_processor(EmbedThumbnailPP(downloader))
             result = downloader.extract_info(target_url, download=True)
         check_download_control(task_id)
         return downloader, result
 
     try:
-        ydl, res = extract(url, ydl_opts)
+        if not is_audio and is_imdb_video(url) and format_id.startswith("imdb-"):
+            imdb = sniff_generic_web_media(url) or {}
+            stream = next((entry for entry in imdb.get("formats", []) if entry["format_id"] == format_id), None)
+            if not stream:
+                raise RuntimeError("IMDb does not currently list the selected video quality.")
+            ydl, res = extract(stream["url"], {**ydl_opts, "format": "best"})
+        else:
+            ydl, res = extract(url, ydl_opts)
     except DownloadInterrupted:
         raise
     except Exception as error:
         check_download_control(task_id)
+        if not is_audio and is_imdb_video(url) and format_id.startswith("imdb-"):
+            raise
         message = str(error).lower()
         if "416" in message or "requested range" in message or "range not satisfiable" in message:
             if resuming:
@@ -1329,7 +1381,12 @@ def download_worker(
             sniffed = sniff_generic_web_media(url)
             if not sniffed or not sniffed.get("stream_url"):
                 raise
-            ydl, res = extract(sniffed["stream_url"], {**ydl_opts, "format": "best"})
+            if not is_audio and "[height=" in format_id:
+                direct_format = re.search(r"\[height=(\d+)\]", format_id)
+                verified = f"best[height={direct_format[1]}]" if direct_format else format_id
+            else:
+                verified = "bestaudio/best" if is_audio else format_id
+            ydl, res = extract(sniffed["stream_url"], {**ydl_opts, "format": verified})
 
     if not res:
         raise RuntimeError("Download stream failed.")
@@ -1342,7 +1399,7 @@ def download_worker(
     base, _ = os.path.splitext(downloaded_file)
     
     if is_audio:
-        actual_file = base + ".mp3"
+        actual_file = str(target_dir / f"{file_stem}.mp3")
     else:
         actual_file = base + ".mp4" if os.path.exists(base + ".mp4") else downloaded_file
         # Ensure 100% Android Gallery & iOS compatibility (H.264 + AAC + faststart)
