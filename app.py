@@ -367,12 +367,31 @@ app.add_middleware(
 )
 
 DOWNLOAD_TASKS: Dict[str, Dict[str, Any]] = {}
+DOWNLOAD_LOCK = threading.RLock()
+LIVE_DOWNLOAD_WORKERS = set()
+
+
+class DownloadInterrupted(Exception):
+    pass
+
+
+def check_download_control(task_id: str):
+    if DOWNLOAD_TASKS[task_id]["status"] in {"pausing", "cancelled"}:
+        raise DownloadInterrupted()
+
+
+def partial_files_for(task: dict):
+    stem = task.get("file_stem")
+    if stem:
+        for path in get_download_dir().glob(f"{stem}*.*"):
+            if path.suffix.lower() in {".part", ".ytdl", ".tmp"}:
+                yield path
 
 # Recover active tasks from disk and mark incomplete tasks as paused
 try:
     _initial_tasks = load_active_tasks()
     for _tid, _tinfo in _initial_tasks.items():
-        if _tinfo.get("status") in ["downloading", "starting", "processing"]:
+        if _tinfo.get("status") in ["downloading", "starting", "processing", "pausing"]:
             _tinfo["status"] = "paused"
             _tinfo["speed_str"] = "Paused / Interrupted"
         DOWNLOAD_TASKS[_tid] = _tinfo.copy()
@@ -1062,7 +1081,34 @@ async def get_media_info(payload: InfoRequest):
 
 
 # Live background download worker with metadata tracking & resume support
-def run_yt_dlp_download(
+def run_yt_dlp_download(task_id: str, payload: StartDownloadRequest, resuming: bool):
+    try:
+        download_worker(task_id, resuming=resuming, **payload.dict(exclude={"task_id", "playlist_id", "video_id"}))
+    except DownloadInterrupted:
+        pass
+    except Exception as error:
+        with DOWNLOAD_LOCK:
+            task = DOWNLOAD_TASKS[task_id]
+            if task["status"] not in {"pausing", "cancelled"}:
+                task.update(status="error", error=str(error), can_pause=False)
+                record_active_task(task_id, task)
+    finally:
+        with DOWNLOAD_LOCK:
+            task = DOWNLOAD_TASKS[task_id]
+            if task["status"] == "pausing":
+                task.update(status="paused", speed_str="Paused", eta_str="", can_pause=False)
+                record_active_task(task_id, task)
+            elif task["status"] == "cancelled":
+                for partial in partial_files_for(task):
+                    try:
+                        partial.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                remove_active_task(task_id)
+            LIVE_DOWNLOAD_WORKERS.discard(task_id)
+
+
+def download_worker(
     task_id: str,
     url: str,
     format_id: str,
@@ -1074,7 +1120,8 @@ def run_yt_dlp_download(
     uploader: Optional[str] = None,
     start_time: Optional[str] = None,
     end_time: Optional[str] = None,
-    download_subtitles: Optional[bool] = False
+    download_subtitles: Optional[bool] = False,
+    resuming: bool = False,
 ):
     import yt_dlp
     safe_title = re.sub(r'[\\/*?:"<>|]', "", title or "UVD_Video")[:50].strip() or "video"
@@ -1108,14 +1155,25 @@ def run_yt_dlp_download(
         "error": None,
         "updated_at": time.time()
     }
-    DOWNLOAD_TASKS[task_id] = task_initial
-    record_active_task(task_id, task_initial)
+    with DOWNLOAD_LOCK:
+        check_download_control(task_id)
+        task = DOWNLOAD_TASKS[task_id]
+        if resuming:
+            for key in ("percent", "percent_str", "downloaded_bytes_str", "total_bytes_str"):
+                if key in task:
+                    task_initial[key] = task[key]
+        task_initial.update(status="starting", can_pause=False)
+        task.update(task_initial)
+        record_active_task(task_id, task)
 
     last_disk_sync = [time.time()]
 
     def progress_hook(d):
-        if DOWNLOAD_TASKS.get(task_id, {}).get("status") == "cancelled":
-            raise Exception("Download cancelled by user")
+        with DOWNLOAD_LOCK:
+            check_download_control(task_id)
+            update_download_progress(d)
+
+    def update_download_progress(d):
         if d['status'] == 'downloading':
             total = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
             downloaded = d.get('downloaded_bytes') or 0
@@ -1134,6 +1192,10 @@ def run_yt_dlp_download(
 
             update_info = {
                 "status": "downloading",
+                "can_pause": not (start_time or end_time) and all(
+                    protocol in {"http", "https", "http_dash_segments", "m3u8_native"}
+                    for protocol in (d.get("info_dict", {}).get("protocol") or "").split("+")
+                ),
                 "percent": min(percent, 99.0),
                 "percent_str": f"{percent}%",
                 "downloaded_bytes_str": format_bytes(downloaded),
@@ -1152,6 +1214,7 @@ def run_yt_dlp_download(
 
         elif d['status'] == 'finished':
             DOWNLOAD_TASKS[task_id]["status"] = "processing"
+            DOWNLOAD_TASKS[task_id]["can_pause"] = False
             DOWNLOAD_TASKS[task_id]["percent"] = 99.0
             DOWNLOAD_TASKS[task_id]["speed_str"] = "Processing & Merging Media..."
             DOWNLOAD_TASKS[task_id]["updated_at"] = time.time()
@@ -1170,7 +1233,8 @@ def run_yt_dlp_download(
         'outtmpl': str(target_dir / f"{file_stem}.%(ext)s"),
         'progress_hooks': [progress_hook],
         'noplaylist': True,
-        'continuedl': True,  # Seamless resume for partial .part files
+        'continuedl': True,
+        'socket_timeout': 20,
         'noprogress': False,
         'http_headers': custom_headers,
         'allow_unplayable_formats': True,
@@ -1238,52 +1302,41 @@ def run_yt_dlp_download(
             'Merger': ['-c:v', 'copy', '-c:a', 'aac', '-movflags', '+faststart']
         }
 
-    res = None
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            res = ydl.extract_info(url, download=True)
-    except Exception as e:
-        err_str = str(e)
-        if DOWNLOAD_TASKS.get(task_id, {}).get("status") == "cancelled" or "cancelled by user" in err_str.lower():
-            remove_active_task(task_id)
-            for pf in target_dir.glob(f"{file_stem}*.*"):
-                if pf.suffix.lower() in [".part", ".ytdl", ".tmp"]:
-                    try:
-                        pf.unlink(missing_ok=True)
-                    except Exception:
-                        pass
-            return
+    def extract(target_url, options):
+        check_download_control(task_id)
+        with yt_dlp.YoutubeDL(options) as downloader:
+            result = downloader.extract_info(target_url, download=True)
+        check_download_control(task_id)
+        return downloader, result
 
-        # Auto-recover from HTTP 416 (Requested range not satisfiable) or stale partial download files
-        if "416" in err_str or "range not satisfiable" in err_str.lower() or "requested range" in err_str.lower():
-            try:
-                # Clean up corrupted/stale partial files for this stem
-                for pf in target_dir.glob(f"{file_stem}*.*"):
-                    if pf.suffix.lower() in [".part", ".ytdl", ".tmp"]:
-                        try:
-                            pf.unlink(missing_ok=True)
-                        except Exception:
-                            pass
-                retry_opts = ydl_opts.copy()
-                retry_opts['continuedl'] = False
-                with yt_dlp.YoutubeDL(retry_opts) as ydl_retry:
-                    res = ydl_retry.extract_info(url, download=True)
-            except Exception as retry_err:
-                DOWNLOAD_TASKS[task_id]["status"] = "error"
-                DOWNLOAD_TASKS[task_id]["error"] = str(retry_err)
-                record_active_task(task_id, DOWNLOAD_TASKS[task_id])
-                return
+    try:
+        ydl, res = extract(url, ydl_opts)
+    except DownloadInterrupted:
+        raise
+    except Exception as error:
+        check_download_control(task_id)
+        message = str(error).lower()
+        if "416" in message or "requested range" in message or "range not satisfiable" in message:
+            if resuming:
+                raise RuntimeError("This source rejected the resume request. The partial download was kept.") from error
+            for partial in partial_files_for(task):
+                try:
+                    partial.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            ydl, res = extract(url, {**ydl_opts, "continuedl": False})
         else:
-            DOWNLOAD_TASKS[task_id]["status"] = "error"
-            DOWNLOAD_TASKS[task_id]["error"] = err_str
-            record_active_task(task_id, DOWNLOAD_TASKS[task_id])
-            return
+            sniffed = sniff_generic_web_media(url)
+            if not sniffed or not sniffed.get("stream_url"):
+                raise
+            ydl, res = extract(sniffed["stream_url"], {**ydl_opts, "format": "best"})
 
     if not res:
-        DOWNLOAD_TASKS[task_id]["status"] = "error"
-        DOWNLOAD_TASKS[task_id]["error"] = "Download stream failed."
-        record_active_task(task_id, DOWNLOAD_TASKS[task_id])
-        return
+        raise RuntimeError("Download stream failed.")
+
+    with DOWNLOAD_LOCK:
+        check_download_control(task_id)
+        task.update(status="processing", can_pause=False)
 
     downloaded_file = ydl.prepare_filename(res)
     base, _ = os.path.splitext(downloaded_file)
@@ -1297,12 +1350,14 @@ def run_yt_dlp_download(
 
     final_thumb = thumbnail or res.get('thumbnail') or (res.get('thumbnails')[-1]['url'] if res.get('thumbnails') else '')
 
+    check_download_control(task_id)
     if os.path.exists(actual_file):
         final_name = os.path.basename(actual_file)
         size_final = os.path.getsize(actual_file)
         
         DOWNLOAD_TASKS[task_id].update({
             "status": "completed",
+            "can_pause": False,
             "percent": 100,
             "percent_str": "100%",
             "filename": final_name,
@@ -1345,84 +1400,112 @@ def run_yt_dlp_download(
 
 @app.get("/api/tasks/active")
 async def get_active_tasks_endpoint():
-    tasks = load_active_tasks()
-    for tid, tinfo in DOWNLOAD_TASKS.items():
-        if tinfo.get("status") in ["downloading", "starting", "processing", "paused"]:
-            tasks[tid] = tinfo
-    return {"tasks": list(tasks.values())}
+    with DOWNLOAD_LOCK:
+        tasks = load_active_tasks()
+        for tid, task in DOWNLOAD_TASKS.items():
+            if task["status"] not in {"completed", "cancelled"}:
+                tasks[tid] = task.copy()
+        return {"tasks": list(tasks.values())}
+
+
+def cancel_download_task(task_id: str):
+    task = DOWNLOAD_TASKS.get(task_id)
+    if not task or task["status"] == "completed":
+        return
+    task.update(status="cancelled", can_pause=False)
+    remove_active_task(task_id)
+    if task_id not in LIVE_DOWNLOAD_WORKERS:
+        for partial in partial_files_for(task):
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError:
+                pass
+
 
 @app.delete("/api/tasks/{task_id}")
 async def delete_active_task_endpoint(task_id: str):
-    tasks = load_active_tasks()
-    task = tasks.get(task_id) or DOWNLOAD_TASKS.get(task_id)
-    if task_id in DOWNLOAD_TASKS:
-        DOWNLOAD_TASKS[task_id]["status"] = "cancelled"
-    remove_active_task(task_id)
-    if task and "file_stem" in task:
-        stem = task["file_stem"]
-        target_dir = get_download_dir()
-        for pf in target_dir.glob(f"{stem}*.*"):
-            if pf.suffix.lower() in [".part", ".ytdl", ".tmp"]:
-                try:
-                    pf.unlink()
-                except Exception:
-                    pass
+    with DOWNLOAD_LOCK:
+        cancel_download_task(task_id)
     return {"success": True, "message": f"Task {task_id} removed"}
+
 
 @app.post("/api/tasks/cancel-all")
 @app.delete("/api/tasks/all")
 async def cancel_all_active_tasks_endpoint():
-    tasks = load_active_tasks()
-    for tid in list(tasks.keys()):
-        remove_active_task(tid)
-    for tid, tinfo in list(DOWNLOAD_TASKS.items()):
-        tinfo["status"] = "cancelled"
-    
-    target_dir = get_download_dir()
-    for pf in target_dir.glob("*.part"):
-        try: pf.unlink(missing_ok=True)
-        except Exception: pass
-    for pf in target_dir.glob("*.ytdl"):
-        try: pf.unlink(missing_ok=True)
-        except Exception: pass
-    for pf in target_dir.glob("*.tmp"):
-        try: pf.unlink(missing_ok=True)
-        except Exception: pass
+    with DOWNLOAD_LOCK:
+        for task_id in DOWNLOAD_TASKS:
+            cancel_download_task(task_id)
     return {"success": True, "message": "All active download tasks cancelled"}
 
-@app.post("/api/start-download")
-async def start_download_task(payload: StartDownloadRequest, background_tasks: BackgroundTasks):
+
+def ensure_download_access():
     allowed, reason = auth_system.check_download_allowed()
     if not allowed:
         raise HTTPException(status_code=403, detail=reason)
 
-    task_id = payload.task_id or uuid.uuid4().hex[:10]
-    background_tasks.add_task(
-        run_yt_dlp_download,
-        task_id=task_id,
-        url=payload.url,
-        format_id=payload.format_id,
-        is_audio=payload.is_audio,
-        title=payload.title or "UVD_Download",
-        quality_label=payload.quality_label,
-        thumbnail=payload.thumbnail,
-        duration=payload.duration,
-        uploader=payload.uploader,
-        start_time=payload.start_time,
-        end_time=payload.end_time,
-        download_subtitles=payload.download_subtitles
+
+def queue_download(task_id: str, payload: StartDownloadRequest, background_tasks: BackgroundTasks, resuming: bool):
+    task = DOWNLOAD_TASKS.setdefault(task_id, {"task_id": task_id})
+    task.update(
+        payload.dict(exclude={"task_id"}),
+        status="starting", can_pause=False, speed_str="Connecting...", error=None,
     )
-    return {"success": True, "task_id": task_id}
+    LIVE_DOWNLOAD_WORKERS.add(task_id)
+    record_active_task(task_id, task)
+    background_tasks.add_task(run_yt_dlp_download, task_id, payload, resuming)
+    return {"success": True, "task_id": task_id, "status": task["status"]}
+
+
+@app.post("/api/start-download")
+async def start_download_task(payload: StartDownloadRequest, background_tasks: BackgroundTasks):
+    ensure_download_access()
+    task_id = payload.task_id or uuid.uuid4().hex[:10]
+    with DOWNLOAD_LOCK:
+        if task_id in LIVE_DOWNLOAD_WORKERS:
+            return {"success": True, "task_id": task_id, "status": DOWNLOAD_TASKS[task_id]["status"]}
+        previous = DOWNLOAD_TASKS.get(task_id)
+        if previous and previous["status"] == "paused":
+            return queue_download(task_id, StartDownloadRequest(**previous), background_tasks, resuming=True)
+        return queue_download(task_id, payload, background_tasks, resuming=False)
+
+
+@app.post("/api/tasks/{task_id}/pause")
+async def pause_download_task(task_id: str):
+    with DOWNLOAD_LOCK:
+        task = DOWNLOAD_TASKS.get(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="Task not found")
+        if task["status"] in {"pausing", "paused"}:
+            return {"status": task["status"]}
+        if task["status"] != "downloading" or not task.get("can_pause"):
+            raise HTTPException(status_code=409, detail="Pause is unavailable for this download right now.")
+        task.update(status="pausing", can_pause=False, speed_str="Pausing...")
+        record_active_task(task_id, task)
+        return {"status": "pausing"}
+
+
+@app.post("/api/tasks/{task_id}/resume")
+async def resume_download_task(task_id: str, background_tasks: BackgroundTasks):
+    ensure_download_access()
+    with DOWNLOAD_LOCK:
+        task = DOWNLOAD_TASKS.get(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="Task not found")
+        if task["status"] != "paused" or task_id in LIVE_DOWNLOAD_WORKERS:
+            raise HTTPException(status_code=409, detail="This download is not ready to resume.")
+        if not task.get("url"):
+            raise HTTPException(status_code=409, detail="The original download link is unavailable.")
+        return queue_download(task_id, StartDownloadRequest(**task), background_tasks, resuming=True)
+
 
 @app.get("/api/progress/{task_id}")
 async def get_download_progress(task_id: str):
-    if task_id not in DOWNLOAD_TASKS:
-        # Check if stored in active tasks db
-        tasks = load_active_tasks()
-        if task_id in tasks:
-            return tasks[task_id]
-        raise HTTPException(status_code=404, detail="Task not found")
-    return DOWNLOAD_TASKS[task_id]
+    with DOWNLOAD_LOCK:
+        task = DOWNLOAD_TASKS.get(task_id) or load_active_tasks().get(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="Task not found")
+        return task.copy()
+
 
 # Authentication & 7-Day Trial System
 @app.get("/api/auth/status")

@@ -90,7 +90,7 @@ let activeQueue = [];
 let currentActiveItem = null;
 let currentActiveTaskId = null;
 let isQueueRunning = false;
-let isCurrentItemPaused = false;
+let downloadControlPending = false;
 
 /* ==========================================================================
    CUSTOM CONFIRMATION MODAL & ALERT TOAST (No 127.0.0.1 browser popups)
@@ -561,7 +561,7 @@ async function loadActiveQueueTasks() {
         start_time: t.start_time || null,
         end_time: t.end_time || null,
         download_subtitles: !!t.download_subtitles,
-        status: 'paused',
+        status: t.status === 'error' ? 'error' : 'paused',
         progress: t.percent || 0,
         percent: t.percent || 0,
         speed: 'Paused / Incomplete',
@@ -985,7 +985,7 @@ function setupEventListeners() {
       }
     });
   }
-  if (activeSkipNextBtn) activeSkipNextBtn.addEventListener('click', skipToNextInQueue);
+  if (activeSkipNextBtn) activeSkipNextBtn.addEventListener('click', () => skipToNextInQueue());
 
   // Update Notification & Modal Listeners
   if (navUpdateBadge) {
@@ -1484,26 +1484,18 @@ window.downloadSinglePlaylistItem = function(itemId) {
   startNextQueueItem();
 };
 
-window.switchAndDownloadNow = function(itemId) {
+window.switchAndDownloadNow = async function(itemId) {
   const targetItem = activeQueue.find(i => String(i.id) === String(itemId) || String(i.task_id) === String(itemId));
-  if (!targetItem) return;
-
-  targetItem.status = 'pending';
-  targetItem.error = null;
-  
-  // Bring to the front of the queue
-  activeQueue = [targetItem, ...activeQueue.filter(i => String(i.id) !== String(itemId) && String(i.task_id) !== String(itemId))];
-  
-  if (currentActiveTaskId) {
-    if (activePollInterval) clearInterval(activePollInterval);
-    if (currentActiveItem && currentActiveItem !== targetItem) currentActiveItem.status = 'paused';
+  if (!targetItem || downloadControlPending) return;
+  if (currentActiveItem === targetItem && targetItem.status === 'paused') {
+    await toggleCurrentDownloadPause();
+    return;
   }
-
-  isQueueRunning = false;
-  renderPanelActiveTasks();
-  renderModalQueueList();
-  openDownloadManagerModal();
-  startNextQueueItem();
+  if (currentActiveItem && ['starting', 'downloading', 'pausing', 'processing'].includes(currentActiveItem.status)) {
+    await skipToNextInQueue(targetItem);
+    return;
+  }
+  await startNextQueueItem(targetItem);
 };
 
 window.removeFromQueue = async function(itemId) {
@@ -1523,7 +1515,7 @@ window.removeFromQueue = async function(itemId) {
   const isCurrent = currentActiveItem && (String(currentActiveItem.id) === String(itemId) || String(currentActiveItem.task_id) === String(itemId));
   activeQueue = activeQueue.filter(i => String(i.id) !== String(itemId) && String(i.task_id) !== String(itemId));
   try {
-    await fetch(`/api/tasks/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
+    await fetch(`/api/tasks/${encodeURIComponent(targetItem?.task_id || itemId)}`, { method: 'DELETE' });
   } catch (e) {}
 
   showAppToast(`"${itemTitle}" was cancelled.`, "Download Cancelled", "info");
@@ -1543,7 +1535,7 @@ window.removeFromQueue = async function(itemId) {
 window.cancelAndRemoveDownload = window.removeFromQueue;
 
 window.cancelAllDownloads = async function() {
-  const activeItems = activeQueue.filter(i => i.status === 'downloading' || i.status === 'pending' || i.status === 'paused' || i.status === 'error');
+  const activeItems = activeQueue.filter(i => ['starting', 'downloading', 'pausing', 'processing', 'pending', 'paused', 'error'].includes(i.status));
   if (activeItems.length === 0) {
     showAppToast("No active downloads in queue.", "Queue Empty", "info");
     return;
@@ -1590,10 +1582,10 @@ window.cancelAllDownloads = async function() {
   showAppToast(`All ${count} downloads have been cancelled and removed.`, "All Downloads Cancelled", "info");
 };
 
-async function startNextQueueItem() {
+async function startNextQueueItem(selectedItem = null) {
   if (activePollInterval) clearInterval(activePollInterval);
 
-  const nextItem = activeQueue.find(i => i.status === 'pending' || i.status === 'paused');
+  const nextItem = selectedItem || activeQueue.find(i => i.status === 'pending');
   if (!nextItem) {
     isQueueRunning = false;
     currentActiveItem = null;
@@ -1619,10 +1611,13 @@ async function startNextQueueItem() {
     return;
   }
 
+  const resumeId = nextItem.status === 'paused' ? nextItem.task_id : null;
   isQueueRunning = true;
-  isCurrentItemPaused = false;
   currentActiveItem = nextItem;
-  nextItem.status = 'downloading';
+  currentActiveTaskId = null;
+  nextItem.status = 'starting';
+  nextItem.canPause = false;
+  nextItem.error = null;
 
   renderSpotlightCard(nextItem);
   renderModalQueueList();
@@ -1630,7 +1625,7 @@ async function startNextQueueItem() {
   updateModalHeader();
 
   try {
-    const res = await fetch('/api/start-download', {
+    const res = await fetch(resumeId ? `/api/tasks/${encodeURIComponent(resumeId)}/resume` : '/api/start-download', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1658,12 +1653,14 @@ async function startNextQueueItem() {
       throw new Error(data.detail || 'Could not start stream');
     }
 
-    currentActiveTaskId = data.task_id;
     nextItem.task_id = data.task_id;
+    if (currentActiveItem !== nextItem) return;
+    currentActiveTaskId = data.task_id;
     pollActiveDownload(currentActiveTaskId, nextItem);
 
   } catch (err) {
-    nextItem.status = 'error';
+    if (currentActiveItem !== nextItem) return;
+    nextItem.status = resumeId ? 'paused' : 'error';
     nextItem.error = err.message || 'Stream connection error';
     renderSpotlightCard(nextItem);
     renderModalQueueList();
@@ -1673,12 +1670,24 @@ async function startNextQueueItem() {
 }
 
 function pollActiveDownload(taskId, item) {
+  let polling = false;
   activePollInterval = setInterval(async () => {
+    if (polling || currentActiveItem !== item || currentActiveTaskId !== taskId) return;
+    polling = true;
     try {
-      const res = await fetch(`/api/progress/${taskId}`);
+      const res = await fetch(`/api/progress/${encodeURIComponent(taskId)}`);
       if (!res.ok) return;
 
       const data = await res.json();
+      if (currentActiveItem !== item || currentActiveTaskId !== taskId) return;
+      const statusChanged = item.status !== data.status;
+      item.status = data.status;
+      item.canPause = data.can_pause === true;
+      syncPauseButton();
+      if (statusChanged) {
+        renderModalQueueList();
+        updateModalHeader();
+      }
       
       const percent = data.percent || 0;
       activeProgressBarFill.style.width = `${Math.max(percent, 2)}%`;
@@ -1702,7 +1711,13 @@ function pollActiveDownload(taskId, item) {
       window._lastActiveBytes = item.size;
       renderPanelActiveTasks();
 
-      if (data.status === 'processing') {
+      if (data.status === 'pausing') {
+        activeSpotlightStatusMessage.textContent = 'Stopping the download and saving progress...';
+      } else if (data.status === 'paused') {
+        activeSpotlightStatusMessage.textContent = 'Download paused. Partial file kept.';
+      } else if (data.status === 'starting') {
+        activeSpotlightStatusMessage.textContent = 'Connecting to the download source...';
+      } else if (data.status === 'processing') {
         activeSpotlightStatusMessage.textContent = '⚙️ Merging Video & Audio with FFmpeg...';
         activeProgressBarFill.style.width = '98%';
       } else if (data.status === 'downloading') {
@@ -1730,7 +1745,7 @@ function pollActiveDownload(taskId, item) {
         updateModalHeader();
 
         // Check if there are any remaining pending items in the active queue
-        const remainingPending = activeQueue.filter(i => (i.status === 'pending' || i.status === 'paused') && i.id !== item.id);
+        const remainingPending = activeQueue.filter(i => i.status === 'pending' && i.id !== item.id);
 
         if (remainingPending.length === 0) {
           // All downloads done! Immediately close and dismiss popup modal so it never lingers
@@ -1738,7 +1753,7 @@ function pollActiveDownload(taskId, item) {
           isQueueRunning = false;
           currentActiveItem = null;
           currentActiveTaskId = null;
-          activeQueue = [];
+          activeQueue = activeQueue.filter(i => i.status === 'paused' || i.status === 'error');
           renderSpotlightCard(null);
           renderModalQueueList();
           renderPanelActiveTasks();
@@ -1792,38 +1807,79 @@ function pollActiveDownload(taskId, item) {
 
     } catch (e) {
       console.error("Polling error", e);
+    } finally {
+      polling = false;
     }
   }, 400);
 }
 
-function toggleCurrentDownloadPause() {
-  if (!currentActiveItem) return;
-
-  if (isCurrentItemPaused) {
-    isCurrentItemPaused = false;
-    activePauseResumeBtn.innerHTML = `<i data-lucide="pause" class="w-3.5 h-3.5"></i><span>Pause Download</span>`;
-    activePauseResumeBtn.classList.replace('bg-emerald-600', 'bg-amber-600');
-    startNextQueueItem();
-  } else {
-    isCurrentItemPaused = true;
-    if (activePollInterval) clearInterval(activePollInterval);
-    currentActiveItem.status = 'paused';
-    activePauseResumeBtn.innerHTML = `<i data-lucide="play" class="w-3.5 h-3.5"></i><span>Resume Download</span>`;
-    activePauseResumeBtn.classList.replace('bg-amber-600', 'bg-emerald-600');
-    activeSpotlightStatusMessage.textContent = '⏸️ Download Paused by user.';
-    renderModalQueueList();
-    renderPanelActiveTasks();
+function syncPauseButton() {
+  const item = currentActiveItem;
+  const paused = item?.status === 'paused';
+  const label = paused ? 'Resume Download' : 'Pause Download';
+  if (activePauseResumeBtn.textContent.trim() !== label) {
+    const icon = paused ? 'play' : 'pause';
+    activePauseResumeBtn.innerHTML = `<i data-lucide="${icon}" class="w-3.5 h-3.5"></i><span>${label}</span>`;
+    safeCreateIcons();
   }
-  safeCreateIcons();
+  activePauseResumeBtn.classList.toggle('bg-emerald-600', paused);
+  activePauseResumeBtn.classList.toggle('bg-amber-600', !paused);
+  activePauseResumeBtn.disabled = downloadControlPending || !currentActiveTaskId ||
+    !(paused || (item?.status === 'downloading' && item.canPause));
+  activePauseResumeBtn.classList.toggle('opacity-60', activePauseResumeBtn.disabled);
 }
 
-function skipToNextInQueue() {
-  if (currentActiveItem) {
-    if (activePollInterval) clearInterval(activePollInterval);
-    currentActiveItem.status = 'paused';
+async function requestDownloadControl(taskId, action) {
+  const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/${action}`, { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Download control request failed.');
+  return data.status;
+}
+
+async function toggleCurrentDownloadPause() {
+  const item = currentActiveItem;
+  const taskId = currentActiveTaskId;
+  if (!item || !taskId || activePauseResumeBtn.disabled) return;
+  downloadControlPending = true;
+  syncPauseButton();
+  try {
+    item.status = await requestDownloadControl(taskId, item.status === 'paused' ? 'resume' : 'pause');
+  } catch (error) {
+    showAppToast(error.message, 'Download control', 'error');
+  } finally {
+    downloadControlPending = false;
+    syncPauseButton();
+    renderModalQueueList();
   }
-  renderPanelActiveTasks();
-  startNextQueueItem();
+}
+
+async function skipToNextInQueue(selectedItem = null) {
+  const item = currentActiveItem;
+  const taskId = currentActiveTaskId;
+  const next = selectedItem || activeQueue.find(i => i !== item && i.status === 'pending');
+  if (!next || downloadControlPending) return;
+  if (!item || item.status === 'paused' || item.status === 'error') {
+    await startNextQueueItem(next);
+    return;
+  }
+  if (!taskId || (!item.canPause && item.status !== 'pausing')) {
+    showAppToast('Wait until the current transfer can be paused.', 'Download queue', 'info');
+    return;
+  }
+  downloadControlPending = true;
+  syncPauseButton();
+  try {
+    if (item.status !== 'pausing') item.status = await requestDownloadControl(taskId, 'pause');
+    while (currentActiveItem === item && item.status === 'pausing') {
+      await new Promise(resolve => setTimeout(resolve, 400));
+    }
+    if (currentActiveItem === item && item.status === 'paused') await startNextQueueItem(next);
+  } catch (error) {
+    showAppToast(error.message, 'Download queue', 'error');
+  } finally {
+    downloadControlPending = false;
+    syncPauseButton();
+  }
 }
 
 function stopEntireQueue() {
@@ -1877,7 +1933,7 @@ function minimizeDownloadManagerModal() {
 function updateModalHeader() {
   const total = activeQueue.length;
   const completed = activeQueue.filter(i => i.status === 'completed').length;
-  const pending = activeQueue.filter(i => i.status === 'pending' || i.status === 'downloading' || i.status === 'paused').length;
+  const pending = activeQueue.filter(i => ['pending', 'starting', 'downloading', 'pausing', 'paused', 'processing'].includes(i.status)).length;
 
   modalQueueBadge.textContent = `Queue: ${completed}/${total} Done`;
   if (isQueueRunning && currentActiveItem) {
@@ -1900,6 +1956,7 @@ function updateModalHeader() {
 }
 
 function renderSpotlightCard(item) {
+  syncPauseButton();
   // Skip button only visible if there is another pending item in the queue (playlist/batch)
   if (activeSkipNextBtn) {
     const hasNextPending = activeQueue.some(i => (i.status === 'pending' || i.status === 'paused') && (!item || i.id !== item.id));
@@ -1928,7 +1985,9 @@ function renderSpotlightCard(item) {
   activeSpotlightIndex.textContent = `#${item.index || 1}`;
   activeSpotlightTitle.textContent = item.title;
   activeSpotlightFormatBadge.textContent = item.is_audio ? 'MP3 Audio' : 'MP4 HD';
-  activeSpotlightStatusMessage.textContent = 'Fetching and downloading video stream...';
+  activeSpotlightStatusMessage.textContent = item.status === 'paused'
+    ? 'Download paused. Partial file kept.'
+    : 'Fetching and downloading video stream...';
   safeCreateIcons();
 }
 
@@ -1937,7 +1996,7 @@ function renderModalQueueList() {
 
   const modalCancelAllQueueBtn = document.getElementById('modalCancelAllQueueBtn');
   const modalCancelAllQueueBtnText = document.getElementById('modalCancelAllQueueBtnText');
-  const activeCount = activeQueue.filter(i => i.status === 'downloading' || i.status === 'pending' || i.status === 'paused' || i.status === 'error').length;
+  const activeCount = activeQueue.filter(i => ['starting', 'downloading', 'pausing', 'processing', 'pending', 'paused', 'error'].includes(i.status)).length;
 
   if (modalCancelAllQueueBtn) {
     if (activeCount > 0) {
@@ -1983,11 +2042,11 @@ function renderModalQueueList() {
           <span>Play</span>
         </button>
       `;
-    } else if (isCurrent) {
+    } else if (isCurrent && !['paused', 'error'].includes(item.status)) {
       statusPill = `<span class="text-[10px] font-bold text-indigo-300 bg-indigo-950/80 border border-indigo-500/50 px-2.5 py-0.5 rounded-full animate-pulse">Active Stream</span>`;
       actionButtons = `
         <div class="flex items-center space-x-2">
-          <span class="text-xs text-indigo-300 font-mono font-semibold">Downloading</span>
+          <span class="text-xs text-indigo-300 font-mono font-semibold">${item.status === 'pausing' ? 'Pausing…' : item.status === 'starting' ? 'Connecting…' : item.status === 'processing' ? 'Processing…' : 'Downloading'}</span>
           <button onclick="removeFromQueue('${item.id}')" class="px-2.5 py-1 bg-rose-500/20 hover:bg-rose-500/40 text-rose-300 border border-rose-500/30 rounded-lg text-xs font-semibold flex items-center space-x-1 transition-all" title="Cancel and remove download">
             <i data-lucide="x" class="w-3.5 h-3.5"></i>
             <span>Cancel</span>
@@ -2270,7 +2329,7 @@ function renderPanelActiveTasks() {
   const navDownloadsCountBadge = document.getElementById('navDownloadsCountBadge');
   const panelOpenManagerBtn = document.getElementById('panelOpenManagerBtn');
 
-  const activeItems = activeQueue.filter(i => i.status === 'downloading' || i.status === 'pending' || i.status === 'paused' || i.status === 'error');
+  const activeItems = activeQueue.filter(i => ['starting', 'downloading', 'pausing', 'processing', 'pending', 'paused', 'error'].includes(i.status));
   const hasActiveManagerTasks = activeQueue.some(i => i.status === 'downloading' || i.status === 'pending' || i.status === 'queued' || i.status === 'paused' || i.status === 'processing') || (currentActiveItem && (currentActiveItem.status === 'downloading' || currentActiveItem.status === 'pending' || currentActiveItem.status === 'paused')) || isQueueRunning;
 
   // Toggle "Download Manager" button visibility: show ONLY if downloading, paused, or queued
