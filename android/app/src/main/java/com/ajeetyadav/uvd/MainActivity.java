@@ -1,11 +1,14 @@
 package com.ajeetyadav.uvd;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
@@ -18,12 +21,14 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.net.URI;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class MainActivity extends Activity {
+    private static final int DOWNLOAD_STORAGE_PERMISSION = 1;
     private static final Pattern LINKS = Pattern.compile("https?://[^\\s<>\\p{Cntrl}]+", Pattern.CASE_INSENSITIVE);
 
     private EditText link;
@@ -170,6 +175,13 @@ public final class MainActivity extends Activity {
             link.setError("सही http या https वाला वीडियो लिंक डालें।");
             return;
         }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                    DOWNLOAD_STORAGE_PERMISSION);
+            return;
+        }
         Intent work = new Intent(this, DownloadService.class);
         work.putExtra("url", url);
         work.putExtra("format", format.getSelectedItemPosition());
@@ -178,6 +190,16 @@ public final class MainActivity extends Activity {
             download.setEnabled(false);
         } catch (IllegalStateException exception) {
             status.setText("डाउनलोड शुरू नहीं हुआ। फिर से दबाएँ।");
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode != DOWNLOAD_STORAGE_PERMISSION) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            startDownload();
+        } else {
+            Toast.makeText(this, "डाउनलोड सेव करने के लिए फ़ाइलों की अनुमति दें।", Toast.LENGTH_LONG).show();
         }
     }
 

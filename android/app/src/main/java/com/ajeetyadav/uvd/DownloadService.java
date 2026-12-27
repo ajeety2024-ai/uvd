@@ -1,5 +1,6 @@
 package com.ajeetyadav.uvd;
 
+import android.annotation.TargetApi;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -10,11 +11,16 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.webkit.MimeTypeMap;
+
+import androidx.core.content.FileProvider;
 
 import com.yausername.ffmpeg.FFmpeg;
 import com.yausername.youtubedl_android.YoutubeDL;
@@ -26,6 +32,8 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.StandardCopyOption;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
@@ -143,8 +151,14 @@ public final class DownloadService extends Service {
                 updateProgress(100);
                 output = makeMp3(output, AUDIO_RATES[format - VIDEO_HEIGHTS.length]);
             }
-            Uri saved = saveToDownloads(output);
-            result = new State(false, 100, "सेव हो गई · Downloads/UVD/" + output.getName(), saved);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Uri saved = saveToDownloads(output);
+                result = saved(saved, output.getName());
+            } else {
+                File saved = saveLegacyDownload(output);
+                Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".downloads", saved);
+                result = saved(uri, saved.getName());
+            }
         } catch (Exception exception) {
             // Extractor errors may include private links. Keep URLs out of system logs.
             Log.w("UVD", "Download failed: " + exception.getClass().getSimpleName());
@@ -154,7 +168,7 @@ public final class DownloadService extends Service {
             clean(directory);
         }
         State finished = result;
-        getMainExecutor().execute(() -> {
+        new Handler(Looper.getMainLooper()).post(() -> {
             stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
             state = finished;
@@ -201,6 +215,36 @@ public final class DownloadService extends Service {
         }
     }
 
+    private State saved(Uri uri, String name) {
+        return new State(false, 100, "सेव हो गई · Downloads/UVD/" + name, uri);
+    }
+
+    private File saveLegacyDownload(File file) throws IOException {
+        File folder = new File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "UVD");
+        Files.createDirectories(folder.toPath());
+        File pending = File.createTempFile(".uvd-", ".part", folder);
+        try {
+            Files.copy(file.toPath(), pending.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            String name = file.getName();
+            int dot = name.lastIndexOf('.');
+            String base = dot > 0 ? name.substring(0, dot) : name;
+            String extension = dot > 0 ? name.substring(dot) : "";
+            File target = new File(folder, name);
+            for (int copy = 1; ; copy++) {
+                try {
+                    Files.move(pending.toPath(), target.toPath());
+                    return target;
+                } catch (FileAlreadyExistsException occupied) {
+                    target = new File(folder, base + " (" + copy + ")" + extension);
+                }
+            }
+        } finally {
+            Files.deleteIfExists(pending.toPath());
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.Q)
     private Uri saveToDownloads(File file) throws IOException {
         String name = file.getName();
         int dot = name.lastIndexOf('.');

@@ -76,6 +76,8 @@ def main():
                 adb("shell", "input", "keyevent", "82")
                 share("uvd-video")
                 tap(wait_for_text("डाउनलोड करें"))
+                if int(adb("shell", "getprop", "ro.build.version.sdk").strip()) < 29:
+                    tap(wait_for_text("Allow"))
                 check_file("uvd-video.mp4", workspace)
 
                 share("uvd-audio")

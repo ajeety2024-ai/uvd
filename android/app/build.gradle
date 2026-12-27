@@ -38,12 +38,17 @@ android {
 
     defaultConfig {
         applicationId "com.ajeetyadav.uvd"
-        minSdk 29
+        minSdk 26
         targetSdk 34
-        versionCode 300
-        versionName "3.0.0"
+        versionCode 310
+        versionName "3.1.0"
         ndk {
-            abiFilters((project.findProperty('uvdAbi') ?: 'arm64-v8a') as String)
+            def emulatorAbi = project.findProperty('uvdAbi')
+            if (emulatorAbi) {
+                abiFilters(emulatorAbi as String)
+            } else {
+                abiFilters 'armeabi-v7a', 'arm64-v8a'
+            }
         }
     }
     packaging {
@@ -68,6 +73,7 @@ android {
 tasks.named('preBuild').configure { dependsOn(prepareExtractor) }
 
 dependencies {
+    implementation 'androidx.core:core:1.8.0'
     implementation 'io.github.junkfood02.youtubedl-android:library:0.18.1'
     implementation 'io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1'
 }

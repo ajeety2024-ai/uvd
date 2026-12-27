@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.UVD.Base" parent="@android:style/Theme.Material.NoActionBar" />
+</resources>

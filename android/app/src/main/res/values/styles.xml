@@ -1,5 +1,6 @@
 <resources>
-    <style name="Theme.UVD" parent="@android:style/Theme.DeviceDefault.DayNight">
+    <style name="Theme.UVD.Base" parent="@android:style/Theme.Material.Light.NoActionBar" />
+    <style name="Theme.UVD" parent="Theme.UVD.Base">
         <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:colorPrimary">@color/primary</item>

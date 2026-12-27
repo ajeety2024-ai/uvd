@@ -1,8 +1,10 @@
 # UVD for Android
 
 UVD accepts video links from Android's Share menu and downloads on the device.
-Files are saved in Downloads/UVD. This build targets Android 10 and later on
-64-bit ARM phones. The phone needs Internet access to the original media site.
+Files are saved in Downloads/UVD. The same APK supports 32-bit and 64-bit ARM
+devices with Android 8.0 or later. On Android 8 and 9, allow access to storage
+when downloading for the first time. The phone needs Internet access to the
+original media site.
 
 Build with JDK 17, Gradle 8.2.1, and Android SDK 34 using
 `gradle -p android :app:assembleRelease` from the repository root. The release
