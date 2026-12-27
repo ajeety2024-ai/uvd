@@ -1,6 +1,7 @@
 package com.ajeetyadav.uvd;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -43,10 +44,13 @@ final class AppUpdates {
 
     private final Activity activity;
     private final Button button;
+    private final int dialogTheme;
     private final File root;
     private final File ready;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Update available;
+    private AlertDialog prompt;
+    private boolean promptPending;
     private boolean busy;
     private boolean visible;
     private boolean installPending;
@@ -74,16 +78,21 @@ final class AppUpdates {
         }
     }
 
-    AppUpdates(Activity activity, Button button) {
+    AppUpdates(Activity activity, Button button, int dialogTheme) {
         this.activity = activity;
         this.button = button;
+        this.dialogTheme = dialogTheme;
         root = new File(activity.getCacheDir(), "app-update");
         ready = new File(new File(root, "ready"), APK);
         button.setOnClickListener(view -> {
+            promptPending = false;
             if (available == null) check(true);
             else download(available);
         });
-        check(false);
+    }
+
+    void checkOnLaunch() {
+        if (prompt == null && !installPending && !waitingForPermission) check(false);
     }
 
     void onResume() {
@@ -93,6 +102,8 @@ final class AppUpdates {
             if (activity.getPackageManager().canRequestPackageInstalls()) launchInstaller();
         } else if (installPending) {
             showInstaller();
+        } else {
+            showUpdatePrompt();
         }
     }
 
@@ -101,13 +112,15 @@ final class AppUpdates {
     }
 
     void close() {
+        if (prompt != null) prompt.dismiss();
         worker.shutdownNow();
     }
 
     private void check(boolean requested) {
         if (busy) return;
         busy = true;
-        paint("अपडेट जाँच रहे हैं…");
+        if (requested) paint("अपडेट जाँच रहे हैं…");
+        else button.setEnabled(false);
         worker.execute(() -> {
             try {
                 HttpURLConnection connection = connect(new URL(BuildConfig.UPDATE_TEST
@@ -132,6 +145,10 @@ final class AppUpdates {
                     paint(newer ? updateLabel() : "ऐप अपडेट");
                     if (requested && newer) download(update);
                     else if (requested) notice("UVD पहले से नया है।");
+                    else if (newer) {
+                        promptPending = true;
+                        showUpdatePrompt();
+                    }
                 });
             } catch (Exception failure) {
                 post(() -> {
@@ -141,6 +158,20 @@ final class AppUpdates {
                 });
             }
         });
+    }
+
+    private void showUpdatePrompt() {
+        if (!visible || !promptPending || prompt != null || available == null) return;
+        promptPending = false;
+        Update update = available;
+        prompt = new AlertDialog.Builder(activity, dialogTheme)
+                .setTitle("UVD का नया अपडेट")
+                .setMessage("वर्ज़न " + update.version + " आ गया है। अभी अपडेट करें या बाद में करें।")
+                .setNegativeButton("बाद में", null)
+                .setPositiveButton("अभी अपडेट करें", (dialog, which) -> download(update))
+                .create();
+        prompt.setOnDismissListener(dialog -> prompt = null);
+        prompt.show();
     }
 
     private String updateLabel() {

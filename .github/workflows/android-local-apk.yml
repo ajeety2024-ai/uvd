@@ -71,7 +71,7 @@ jobs:
         if: matrix.api < 29
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/uvd-base.apk"
-          gradle -p android -PuvdAbi=${{ matrix.arch }} -PuvdUpdateTest=true -PuvdUpdateFixtureVersion=361 :app:assembleDebug
+          gradle -p android -PuvdAbi=${{ matrix.arch }} -PuvdUpdateTest=true -PuvdUpdateFixtureVersion=371 :app:assembleDebug
           cp android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/uvd-update.apk"
           cp "$RUNNER_TEMP/uvd-base.apk" android/app/build/outputs/apk/debug/app-debug.apk
       - uses: reactivecircus/android-emulator-runner@v2

@@ -125,7 +125,8 @@ public final class MainActivity extends Activity {
         add(page, header);
         Button update = button("ऐप अपडेट", false);
         add(page, update);
-        updates = new AppUpdates(this, update);
+        updates = new AppUpdates(this, update, dialogTheme());
+        if (savedState == null) updates.checkOnLaunch();
 
         LinearLayout source = card();
         LinearLayout input = row();
@@ -268,6 +269,9 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         receiveLink(intent);
+        if (Intent.ACTION_MAIN.equals(intent.getAction()) && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+            updates.checkOnLaunch();
+        }
     }
 
     @Override protected void onStart() {

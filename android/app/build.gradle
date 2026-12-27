@@ -43,8 +43,8 @@ android {
         applicationId "com.ajeetyadav.uvd"
         minSdk 26
         targetSdk 34
-        versionCode(updateTest && updateFixtureVersion ? updateFixtureVersion.toInteger() : 360)
-        versionName "3.6.0"
+        versionCode(updateTest && updateFixtureVersion ? updateFixtureVersion.toInteger() : 370)
+        versionName "3.7.0"
         manifestPlaceholders = [uvdTestCleartext: 'false']
         buildConfigField 'boolean', 'UPDATE_TEST', 'false'
         ndk {
