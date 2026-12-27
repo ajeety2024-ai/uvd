@@ -16,7 +16,8 @@ async function selectApk() {
     const source = document.getElementById("arm" + hints.bitness);
     const recommended = document.getElementById("recommended");
     recommended.href = source.href;
-    recommended.textContent = hints.bitness + "-बिट APK डाउनलोड करें";
+    const size = source.dataset.size;
+    recommended.textContent = hints.bitness + "-बिट APK डाउनलोड करें" + (size ? " · " + size : "");
     recommended.hidden = false;
     document.getElementById("choices").open = false;
 }
