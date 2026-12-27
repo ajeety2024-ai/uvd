@@ -50,7 +50,7 @@ def share(name):
 
 
 def check_file(name, workspace, audio_rate=None):
-    wait_for_text(f"सेव हो गई · Downloads/UVD/{name}", timeout=120)
+    wait_for_text(f"सेव हो गई · Downloads/UVD/{name}", timeout=50)
     local = workspace / name
     adb("pull", f"/sdcard/Download/UVD/{name}", str(local))
     data = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-of", "json", str(local)))
@@ -83,6 +83,9 @@ def main():
                 tap(wait_for_text("MP3 · 192 kbps"))
                 tap(wait_for_text("डाउनलोड करें"))
                 check_file("uvd-audio.mp3", workspace, audio_rate=192_000)
+            except Exception:
+                print(adb("logcat", "-d", "-s", "UVD:W", "AndroidRuntime:E"))
+                raise
             finally:
                 adb("reverse", "--remove", "tcp:8765")
                 server.shutdown()

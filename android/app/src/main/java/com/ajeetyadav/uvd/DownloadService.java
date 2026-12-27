@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.net.Uri;
 import android.os.Environment;
 import android.os.IBinder;
@@ -20,10 +21,12 @@ import com.yausername.youtubedl_android.YoutubeDL;
 import com.yausername.youtubedl_android.YoutubeDLRequest;
 
 import java.io.File;
+import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 import kotlin.Unit;
@@ -172,17 +175,21 @@ public final class DownloadService extends Service {
 
         // These paths are laid out by the pinned youtubedl-android FFmpeg package.
         File binary = new File(getApplicationInfo().nativeLibraryDir, "libffmpeg.so");
-        File lib = new File(getNoBackupFilesDir(), "youtubedl-android/packages/ffmpeg/usr/lib");
+        File packages = new File(getNoBackupFilesDir(), "youtubedl-android/packages");
+        File pythonLib = new File(packages, "python/usr/lib");
+        File ffmpegLib = new File(packages, "ffmpeg/usr/lib");
         ProcessBuilder command = new ProcessBuilder(binary.getAbsolutePath(), "-nostdin", "-hide_banner",
                 "-loglevel", "error", "-i", source.getAbsolutePath(), "-map", "0:a:0",
                 "-c:a", "libmp3lame", "-b:a", bitrate + "k", output.getAbsolutePath());
-        command.environment().put("LD_LIBRARY_PATH", lib.getAbsolutePath());
+        command.environment().put("LD_LIBRARY_PATH", pythonLib.getAbsolutePath() + ":" + ffmpegLib.getAbsolutePath());
         Process conversion = command.redirectErrorStream(true).start();
         try {
-            try (InputStream messages = conversion.getInputStream()) {
-                byte[] buffer = new byte[4096];
-                while (messages.read(buffer) != -1) {
-                    // Drain the pipe. Conversion messages can include private file titles.
+            boolean debug = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            try (BufferedReader messages = new BufferedReader(
+                    new InputStreamReader(conversion.getInputStream(), StandardCharsets.UTF_8))) {
+                String message;
+                while ((message = messages.readLine()) != null) {
+                    if (debug) Log.w("UVD", message);
                 }
             }
             if (conversion.waitFor() != 0 || output.length() == 0) {
