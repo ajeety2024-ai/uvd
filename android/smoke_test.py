@@ -1,6 +1,7 @@
 """Exercise Share, video saving, and MP3 on an Android emulator with a synthetic clip."""
 
 import functools
+import hashlib
 import http.server
 import json
 import os
@@ -60,6 +61,16 @@ def tap(node):
     adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
 
 
+def tap_visible(text):
+    try:
+        tap(wait_for_text(text, timeout=5))
+    except AssertionError:
+        width, height = map(int, re.findall(r"(\d+)x(\d+)", adb("shell", "wm size"))[-1])
+        adb("shell", "input", "swipe", str(width // 2), str(height * 3 // 4),
+            str(width // 2), str(height // 3), "430")
+        tap(wait_for_text(text))
+
+
 def share(name):
     url = f"http://127.0.0.1:8765/{name}.mp4"
     adb("shell", "am", "start", "-a", "android.intent.action.SEND", "-t", "text/plain",
@@ -79,6 +90,49 @@ def check_file(name, workspace, audio_rate=None):
                    for stream in data["streams"]), data
 
 
+class ResumableVideo(http.server.SimpleHTTPRequestHandler):
+    resume_offsets = []
+
+    def send_head(self):
+        if self.path != "/uvd-video.mp4":
+            return super().send_head()
+        path = Path(self.translate_path(self.path))
+        total = path.stat().st_size
+        requested = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+        start = int(requested[1]) if requested else 0
+        end = min(int(requested[2]), total - 1) if requested and requested[2] else total - 1
+        if start > end:
+            self.send_error(416)
+            return None
+        self.send_response(206 if requested else 200)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Content-Length", str(end - start + 1))
+        if requested:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+        self.end_headers()
+        self.remaining = end - start + 1
+        source = path.open("rb")
+        source.seek(start)
+        if self.command == "GET" and start > 0:
+            self.resume_offsets.append(start)
+        return source
+
+    def copyfile(self, source, outputfile):
+        if self.path != "/uvd-video.mp4":
+            return super().copyfile(source, outputfile)
+        try:
+            while self.remaining:
+                data = source.read(min(8192, self.remaining))
+                if not data:
+                    break
+                outputfile.write(data)
+                self.remaining -= len(data)
+                time.sleep(0.12)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
 def main():
     legacy = int(adb("shell", "getprop", "ro.build.version.sdk").strip()) < 29
     pregranted = os.environ.get("UVD_STORAGE_PREGRANTED") == "true"
@@ -89,9 +143,12 @@ def main():
         workspace = Path(tmp)
         run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x240:r=24",
             "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "2", "-c:v", "libx264",
-            "-c:a", "aac", str(workspace / "uvd-video.mp4"))
-        (workspace / "uvd-audio.mp4").write_bytes((workspace / "uvd-video.mp4").read_bytes())
-        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=tmp)
+            "-c:a", "aac", str(workspace / "uvd-audio.mp4"))
+        run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=480x360:rate=30",
+            "-t", "9", "-c:v", "libx264", "-preset", "ultrafast", "-movflags", "+faststart",
+            str(workspace / "uvd-video.mp4"))
+        expected_video = hashlib.sha256((workspace / "uvd-video.mp4").read_bytes()).hexdigest()
+        handler = functools.partial(ResumableVideo, directory=tmp)
         with http.server.ThreadingHTTPServer(("127.0.0.1", 8765), handler) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             adb("reverse", "tcp:8765", "tcp:8765")
@@ -99,16 +156,36 @@ def main():
                 adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
                 adb("shell", "wm", "dismiss-keyguard")
                 share("uvd-video")
-                tap(wait_for_text("डाउनलोड करें"))
+                wait_for_text("uvd-video")
+                wait_for_text("प्रीव्यू चलाएँ")
+                tap_visible("डाउनलोड करें")
                 if legacy and not pregranted:
                     allow_storage()
+                tap_visible("Pause")
+                wait_for_text("डाउनलोड रुका है")
+                previous_ranges = len(ResumableVideo.resume_offsets)
+                tap_visible("Resume")
                 check_file("uvd-video.mp4", workspace)
+                assert len(ResumableVideo.resume_offsets) > previous_ranges, "Resume restarted from zero"
+                assert hashlib.sha256((workspace / "uvd-video.mp4").read_bytes()).hexdigest() == expected_video
 
                 share("uvd-audio")
-                tap(wait_for_text("सबसे अच्छी क्वालिटी"))
+                tap_visible("MP3 ऑडियो")
+                tap_visible("MP3 · 320 kbps")
                 tap(wait_for_text("MP3 · 192 kbps"))
-                tap(wait_for_text("डाउनलोड करें"))
+                tap_visible("डाउनलोड करें")
                 check_file("uvd-audio.mp3", workspace, audio_rate=192_000)
+
+                share("uvd-audio")
+                tap(wait_for_text("थीम"))
+                tap(wait_for_text("डार्क"))
+                tap(wait_for_text("लाइट"))
+                tap(wait_for_text("कार्ड"))
+                tap(wait_for_text("कॉम्पैक्ट"))
+                tap(wait_for_text("लागू करें"))
+                preferences = adb("shell", "run-as", "com.ajeetyadav.uvd", "cat", "shared_prefs/appearance.xml")
+                assert 'name="mode" value="1"' in preferences, preferences
+                assert 'name="layout" value="1"' in preferences, preferences
             except Exception:
                 print(adb("logcat", "-d", "-s", "UVD:W", "AndroidRuntime:E"))
                 raise

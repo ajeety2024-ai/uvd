@@ -9,6 +9,8 @@ import android.app.Service;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.net.Uri;
 import android.os.Build;
@@ -40,14 +42,19 @@ import java.util.Locale;
 import kotlin.Unit;
 
 public final class DownloadService extends Service {
+    static final String PAUSE = "com.ajeetyadav.uvd.PAUSE";
+    static final String RESUME = "com.ajeetyadav.uvd.RESUME";
+    static final String DISCARD = "com.ajeetyadav.uvd.DISCARD";
     private static final String CHANNEL = "uvd_downloads";
+    private static final String PROCESS_ID = "uvd-transfer";
+    private static final String PARTIAL = "uvd-active-download";
     private static final int NOTIFICATION = 1;
     static final String[] FORMATS = {
         "वीडियो · सबसे अच्छी क्वालिटी", "वीडियो · 1080p तक", "वीडियो · 720p तक",
         "वीडियो · 480p तक", "वीडियो · 360p तक", "MP3 · 320 kbps", "MP3 · 192 kbps",
         "MP3 · 128 kbps"
     };
-    private static final int[] VIDEO_HEIGHTS = {0, 1080, 720, 480, 360};
+    static final int[] VIDEO_HEIGHTS = {0, 1080, 720, 480, 360};
     private static final int[] AUDIO_RATES = {320, 192, 128};
 
     static final class State {
@@ -55,26 +62,63 @@ public final class DownloadService extends Service {
         final int percent;
         final String message;
         final Uri file;
+        final boolean paused;
+        final boolean canPause;
 
         State(boolean busy, int percent, String message, Uri file) {
+            this(busy, percent, message, file, false, false);
+        }
+
+        State(boolean busy, int percent, String message, Uri file, boolean paused, boolean canPause) {
             this.busy = busy;
             this.percent = percent;
             this.message = message;
             this.file = file;
+            this.paused = paused;
+            this.canPause = canPause;
         }
     }
 
     static volatile State state = new State(false, -1, "फ़ाइल Downloads/UVD में सेव होगी।", null);
+    private final Object transferLock = new Object();
+    private boolean pauseRequested;
+    private boolean transferring;
+
+    private static SharedPreferences pausedJob(Context context) {
+        return context.getSharedPreferences("paused-download", MODE_PRIVATE);
+    }
+
+    static void restorePaused(Context context) {
+        if (!state.busy && pausedJob(context).contains("url")) {
+            state = new State(false, -1, "डाउनलोड रुका है", null, true, false);
+        }
+    }
 
     @Override public IBinder onBind(Intent intent) {
         return null;
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent == null ? null : intent.getAction();
+        if (PAUSE.equals(action)) {
+            new Thread(this::pauseTransfer, "uvd-pause").start();
+            return START_NOT_STICKY;
+        }
         if (state.busy) return START_NOT_STICKY;
 
-        String url = intent == null ? null : MainActivity.firstLink(intent.getStringExtra("url"));
-        int format = intent == null ? -1 : intent.getIntExtra("format", -1);
+        SharedPreferences paused = pausedJob(this);
+        if (DISCARD.equals(action)) {
+            clean(new File(getCacheDir(), PARTIAL));
+            paused.edit().clear().apply();
+            state = new State(false, -1, "रुका हुआ डाउनलोड हटा दिया गया।", null);
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+        boolean resume = RESUME.equals(action);
+        String url = resume ? paused.getString("url", null)
+                : intent == null ? null : MainActivity.firstLink(intent.getStringExtra("url"));
+        int format = resume ? paused.getInt("format", -1)
+                : intent == null ? -1 : intent.getIntExtra("format", -1);
         if (url == null || format < 0 || format >= FORMATS.length) {
             stopSelf(startId);
             return START_NOT_STICKY;
@@ -85,7 +129,8 @@ public final class DownloadService extends Service {
                 CHANNEL, "UVD डाउनलोड", NotificationManager.IMPORTANCE_LOW));
         state = new State(true, -1, "वीडियो की जानकारी मँगा रहे हैं…", null);
         startForeground(NOTIFICATION, downloadNotification());
-        new Thread(() -> fetch(url, format), "uvd-download").start();
+        paused.edit().putString("url", url).putInt("format", format).apply();
+        new Thread(() -> fetch(url, format, resume), "uvd-download").start();
         return START_NOT_STICKY;
     }
 
@@ -102,12 +147,21 @@ public final class DownloadService extends Service {
                 .build();
     }
 
-    private void fetch(String url, int format) {
-        File directory = new File(getCacheDir(), "uvd-active-download");
+    private void pauseTransfer() {
+        synchronized (transferLock) {
+            if (!transferring || pauseRequested || !state.canPause) return;
+            pauseRequested = YoutubeDL.getInstance().destroyProcessById(PROCESS_ID);
+            if (pauseRequested) state = new State(true, state.percent, "डाउनलोड रोक रहे हैं…", null);
+        }
+    }
+
+    private void fetch(String url, int format, boolean resume) {
+        File directory = new File(getCacheDir(), PARTIAL);
         State result;
+        boolean retainPartial = false;
         try {
-            clean(directory);
-            if (!directory.mkdir()) throw new IOException("Cannot make work directory");
+            if (!resume) clean(directory);
+            Files.createDirectories(directory.toPath());
             YoutubeDL.getInstance().init(getApplicationContext());
             FFmpeg.getInstance().init(getApplicationContext());
 
@@ -118,6 +172,7 @@ public final class DownloadService extends Service {
                     .addOption("--socket-timeout", 20)
                     .addOption("--retries", 3)
                     .addOption("--fragment-retries", 3)
+                    .addOption("--continue")
                     .addOption("--newline")
                     .addOption("--no-mtime")
                     .addOption("-o", new File(directory, "%(title).120B.%(ext)s").getAbsolutePath());
@@ -132,15 +187,19 @@ public final class DownloadService extends Service {
                         + "/bestvideo" + limit + "+bestaudio/best" + limit);
             }
 
-            long[] lastUpdate = {0};
-            YoutubeDL.getInstance().execute(request, null, false, (percent, eta, line) -> {
-                long now = android.os.SystemClock.elapsedRealtime();
-                if (percent >= 0 && now - lastUpdate[0] >= 500) {
-                    lastUpdate[0] = now;
-                    updateProgress(Math.round(Math.min(100, percent)));
+            synchronized (transferLock) {
+                pauseRequested = false;
+                transferring = true;
+            }
+            try {
+                runTransfer(request);
+            } finally {
+                synchronized (transferLock) {
+                    transferring = false;
+                    if (!pauseRequested) updateProgress(100);
                 }
-                return Unit.INSTANCE;
-            });
+            }
+            if (pauseRequested) throw new IOException("Transfer paused");
 
             File[] completed = directory.listFiles(File::isFile);
             if (completed == null || completed.length != 1 || completed[0].length() == 0) {
@@ -160,12 +219,22 @@ public final class DownloadService extends Service {
                 result = saved(uri, saved.getName());
             }
         } catch (Exception exception) {
-            // Extractor errors may include private links. Keep URLs out of system logs.
-            Log.w("UVD", "Download failed: " + exception.getClass().getSimpleName());
-            result = new State(false, -1,
-                    "डाउनलोड पूरा नहीं हुआ। लिंक, इंटरनेट और चुनी हुई क्वालिटी जाँचकर फिर कोशिश करें।", null);
+            synchronized (transferLock) {
+                retainPartial = pauseRequested || (resume && directory.isDirectory());
+                pauseRequested = false;
+            }
+            if (retainPartial) {
+                result = new State(false, state.percent, "डाउनलोड रुका है", null, true, false);
+            } else {
+                Log.w("UVD", "Download failed: " + exception.getClass().getSimpleName());
+                result = new State(false, -1,
+                        "डाउनलोड पूरा नहीं हुआ। लिंक, इंटरनेट और चुनी हुई क्वालिटी जाँचकर फिर कोशिश करें।", null);
+            }
         } finally {
-            clean(directory);
+            if (!retainPartial) {
+                pausedJob(this).edit().clear().apply();
+                clean(directory);
+            }
         }
         State finished = result;
         new Handler(Looper.getMainLooper()).post(() -> {
@@ -175,9 +244,24 @@ public final class DownloadService extends Service {
         });
     }
 
+    private void runTransfer(YoutubeDLRequest request) throws Exception {
+        long[] lastUpdate = {0};
+        int exitCode = YoutubeDL.getInstance().execute(request, PROCESS_ID, false, (percent, eta, line) -> {
+            long now = android.os.SystemClock.elapsedRealtime();
+            synchronized (transferLock) {
+                if (!pauseRequested && percent >= 0 && (percent >= 100 || now - lastUpdate[0] >= 1300)) {
+                    lastUpdate[0] = now;
+                    updateProgress(Math.round(Math.min(100, percent)));
+                }
+            }
+            return Unit.INSTANCE;
+        }).getExitCode();
+        if (exitCode != 0) throw new IOException("Transfer stopped");
+    }
+
     private void updateProgress(int percent) {
         String label = percent == 100 ? "फ़ाइल तैयार कर रहे हैं…" : "डाउनलोड हो रहा है · " + percent + "%";
-        state = new State(true, percent == 100 ? -1 : percent, label, null);
+        state = new State(true, percent == 100 ? -1 : percent, label, null, false, percent < 100);
     }
 
     private File makeMp3(File source, int bitrate) throws IOException, InterruptedException {
