@@ -17,3 +17,7 @@ Central. Their [corresponding wrapper source and build scripts](https://github.c
 include the prebuilt artifacts and [FFmpeg build instructions](https://github.com/yausername/youtubedl-android/blob/0.18.1/BUILD_FFMPEG.md).
 The [native dependency source references](https://massivemiike.github.io/sieve-android/#source-code)
 identify the Termux sources and patches for the binaries from the same upstream 0.18.1 tag.
+The build replaces the wrapper's Python archive with the checksum-pinned
+[yt-dlp 2026.12.12 release](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12).
+Its [corresponding source](https://github.com/yt-dlp/yt-dlp/tree/2026.12.12)
+and [yt-dlp-ejs source](https://github.com/yt-dlp/ejs) are published upstream.

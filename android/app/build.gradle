@@ -2,6 +2,36 @@ plugins {
     id 'com.android.application'
 }
 
+def extractorRelease = '2026.12.12'
+def extractorSha256 = '64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf'
+def extractorResources = layout.buildDirectory.dir('generated/uvdExtractor/res')
+def extractorFile = extractorResources.map { it.file('raw/ytdlp') }
+
+def prepareExtractor = tasks.register('prepareExtractor') {
+    inputs.property('release', extractorRelease)
+    inputs.property('sha256', extractorSha256)
+    outputs.file(extractorFile)
+    doLast {
+        def destination = extractorFile.get().asFile
+        destination.parentFile.mkdirs()
+        def download = new File(temporaryDir, 'yt-dlp')
+        def connection = new URL("https://github.com/yt-dlp/yt-dlp/releases/download/${extractorRelease}/yt-dlp")
+                .openConnection()
+        connection.connectTimeout = 20000
+        connection.readTimeout = 30000
+        connection.inputStream.withCloseable { input ->
+            download.withOutputStream { output -> output << input }
+        }
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        def checksum = digest.digest(download.bytes).encodeHex().toString()
+        if (checksum != extractorSha256) {
+            throw new GradleException('The downloaded yt-dlp executable did not match its SHA-256.')
+        }
+        java.nio.file.Files.move(download.toPath(), destination.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
 android {
     namespace 'com.ajeetyadav.uvd'
     compileSdk 34
@@ -32,7 +62,10 @@ android {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
     }
+    sourceSets.main.res.srcDir(extractorResources)
 }
+
+tasks.named('preBuild').configure { dependsOn(prepareExtractor) }
 
 dependencies {
     implementation 'io.github.junkfood02.youtubedl-android:library:0.18.1'
