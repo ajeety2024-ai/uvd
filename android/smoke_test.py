@@ -90,7 +90,8 @@ def main():
             threading.Thread(target=server.serve_forever, daemon=True).start()
             adb("reverse", "tcp:8765", "tcp:8765")
             try:
-                adb("shell", "input", "keyevent", "82")
+                adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+                adb("shell", "wm", "dismiss-keyguard")
                 share("uvd-video")
                 tap(wait_for_text("डाउनलोड करें"))
                 if int(adb("shell", "getprop", "ro.build.version.sdk").strip()) < 29:
