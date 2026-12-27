@@ -233,21 +233,25 @@ final class AppUpdates {
     @SuppressWarnings("deprecation")
     private void verifyPackage(File file, Update update) throws Exception {
         PackageManager packages = activity.getPackageManager();
-        int flags = Build.VERSION.SDK_INT >= 28
-                ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+        // Older Android releases only collect archive certificates with GET_SIGNATURES.
+        int flags = PackageManager.GET_SIGNATURES;
+        if (Build.VERSION.SDK_INT >= 28) flags |= PackageManager.GET_SIGNING_CERTIFICATES;
         PackageInfo incoming = packages.getPackageArchiveInfo(file.getAbsolutePath(), flags);
         PackageInfo installed = packages.getPackageInfo(activity.getPackageName(), flags);
-        if (incoming == null || !activity.getPackageName().equals(incoming.packageName)
-                || incoming.versionCode != update.code || incoming.versionCode <= installed.versionCode
-                || !sameSigner(signers(incoming), signers(installed))) {
-            throw new IOException("APK package, version, or signer does not match");
+        if (incoming == null) throw new IOException("Android could not read the update APK");
+        if (!activity.getPackageName().equals(incoming.packageName)
+                || incoming.versionCode != update.code || incoming.versionCode <= installed.versionCode) {
+            throw new IOException("APK package or version does not match");
+        }
+        if (!sameSigner(signers(incoming), signers(installed))) {
+            throw new IOException("APK signer does not match");
         }
     }
 
     @SuppressWarnings("deprecation")
     private static Signature[] signers(PackageInfo info) {
-        if (Build.VERSION.SDK_INT >= 28) {
-            return info.signingInfo == null ? null : info.signingInfo.getApkContentsSigners();
+        if (Build.VERSION.SDK_INT >= 28 && info.signingInfo != null) {
+            return info.signingInfo.getApkContentsSigners();
         }
         return info.signatures;
     }
