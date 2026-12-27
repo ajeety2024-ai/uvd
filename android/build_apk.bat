@@ -10,4 +10,4 @@ if errorlevel 1 (
 call gradle -p "%~dp0." :app:assembleDebug
 if errorlevel 1 exit /b 1
 
-echo Test APK: "%~dp0app\build\outputs\apk\debug\app-debug.apk"
+echo ARM test APKs: "%~dp0app\build\outputs\apk\debug"

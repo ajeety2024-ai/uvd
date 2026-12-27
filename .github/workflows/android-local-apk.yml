@@ -22,12 +22,12 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools platforms;android-34 build-tools;34.0.0
-      - name: Build release APK
+      - name: Build the two ARM release APKs
         run: gradle -p android :app:lintRelease :app:assembleRelease
       - uses: actions/upload-artifact@v4
         with:
           name: uvd-android-unsigned
-          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          path: android/app/build/outputs/apk/release/app-*-release-unsigned.apk
           if-no-files-found: error
           retention-days: 3
 
