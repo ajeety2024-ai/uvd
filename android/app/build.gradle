@@ -41,20 +41,14 @@ android {
         applicationId "com.ajeetyadav.uvd"
         minSdk 26
         targetSdk 34
-        versionCode 320
-        versionName "3.2.0"
+        versionCode 330
+        versionName "3.3.0"
         ndk {
             if (emulatorAbi) {
                 abiFilters emulatorAbi
+            } else {
+                abiFilters 'armeabi-v7a', 'arm64-v8a'
             }
-        }
-    }
-    splits {
-        abi {
-            enable emulatorAbi == null
-            reset()
-            include 'armeabi-v7a', 'arm64-v8a'
-            universalApk false
         }
     }
     packaging {
