@@ -50,7 +50,7 @@ def share(name):
 
 
 def check_file(name, workspace, audio_rate=None):
-    wait_for_text("सेव हो गई", timeout=120)
+    wait_for_text(f"सेव हो गई · Downloads/UVD/{name}", timeout=120)
     local = workspace / name
     adb("pull", f"/sdcard/Download/UVD/{name}", str(local))
     data = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-of", "json", str(local)))
