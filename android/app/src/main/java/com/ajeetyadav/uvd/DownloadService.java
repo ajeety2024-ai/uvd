@@ -1,0 +1,239 @@
+package com.ajeetyadav.uvd;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Environment;
+import android.os.IBinder;
+import android.provider.MediaStore;
+import android.util.Log;
+import android.webkit.MimeTypeMap;
+
+import com.yausername.ffmpeg.FFmpeg;
+import com.yausername.youtubedl_android.YoutubeDL;
+import com.yausername.youtubedl_android.YoutubeDLRequest;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.util.Locale;
+
+import kotlin.Unit;
+
+public final class DownloadService extends Service {
+    private static final String CHANNEL = "uvd_downloads";
+    private static final int NOTIFICATION = 1;
+    static final String[] FORMATS = {
+        "वीडियो · सबसे अच्छी क्वालिटी", "वीडियो · 1080p तक", "वीडियो · 720p तक",
+        "वीडियो · 480p तक", "वीडियो · 360p तक", "MP3 · 320 kbps", "MP3 · 192 kbps",
+        "MP3 · 128 kbps"
+    };
+    private static final int[] VIDEO_HEIGHTS = {0, 1080, 720, 480, 360};
+    private static final int[] AUDIO_RATES = {320, 192, 128};
+
+    static final class State {
+        final boolean busy;
+        final int percent;
+        final String message;
+        final Uri file;
+
+        State(boolean busy, int percent, String message, Uri file) {
+            this.busy = busy;
+            this.percent = percent;
+            this.message = message;
+            this.file = file;
+        }
+    }
+
+    static volatile State state = new State(false, -1, "फ़ाइल Downloads/UVD में सेव होगी।", null);
+
+    @Override public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (state.busy) return START_NOT_STICKY;
+
+        String url = intent == null ? null : MainActivity.firstLink(intent.getStringExtra("url"));
+        int format = intent == null ? -1 : intent.getIntExtra("format", -1);
+        if (url == null || format < 0 || format >= FORMATS.length) {
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel(
+                CHANNEL, "UVD डाउनलोड", NotificationManager.IMPORTANCE_LOW));
+        state = new State(true, -1, "वीडियो की जानकारी मँगा रहे हैं…", null);
+        startForeground(NOTIFICATION, notification(state));
+        new Thread(() -> fetch(url, format), "uvd-download").start();
+        return START_NOT_STICKY;
+    }
+
+    private Notification notification(State current) {
+        PendingIntent tap = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
+                PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle("UVD")
+                .setContentText(current.message)
+                .setProgress(100, Math.max(0, current.percent), current.percent < 0)
+                .setOnlyAlertOnce(true)
+                .setOngoing(true)
+                .setContentIntent(tap)
+                .build();
+    }
+
+    private void fetch(String url, int format) {
+        File directory = new File(getCacheDir(), "uvd-active-download");
+        State result;
+        try {
+            clean(directory);
+            if (!directory.mkdir()) throw new IOException("Cannot make work directory");
+            YoutubeDL.getInstance().init(getApplicationContext());
+            FFmpeg.getInstance().init(getApplicationContext());
+
+            YoutubeDLRequest request = new YoutubeDLRequest(url)
+                    .addOption("--no-playlist")
+                    .addOption("--playlist-items", "1")
+                    .addOption("--ignore-config")
+                    .addOption("--socket-timeout", 20)
+                    .addOption("--retries", 3)
+                    .addOption("--fragment-retries", 3)
+                    .addOption("--newline")
+                    .addOption("--no-mtime")
+                    .addOption("-o", new File(directory, "%(title).120B.%(ext)s").getAbsolutePath());
+            boolean audio = format >= VIDEO_HEIGHTS.length;
+            if (audio) {
+                request.addOption("-f", "bestaudio/best");
+            } else {
+                int height = VIDEO_HEIGHTS[format];
+                String limit = height == 0 ? "" : "[height<=" + height + "]";
+                request.addOption("-f", "bestvideo" + limit + "[ext=mp4]+bestaudio[ext=m4a]"
+                        + "/best" + limit + "[ext=mp4]"
+                        + "/bestvideo" + limit + "+bestaudio/best" + limit);
+            }
+
+            long[] lastUpdate = {0};
+            YoutubeDL.getInstance().execute(request, null, false, (percent, eta, line) -> {
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (percent >= 0 && now - lastUpdate[0] >= 500) {
+                    lastUpdate[0] = now;
+                    updateProgress(Math.round(Math.min(100, percent)));
+                }
+                return Unit.INSTANCE;
+            });
+
+            File[] completed = directory.listFiles(File::isFile);
+            if (completed == null || completed.length != 1 || completed[0].length() == 0) {
+                throw new IOException("Expected one complete media file");
+            }
+            File output = completed[0];
+            if (audio) {
+                updateProgress(100);
+                output = makeMp3(output, AUDIO_RATES[format - VIDEO_HEIGHTS.length]);
+            }
+            Uri saved = saveToDownloads(output);
+            result = new State(false, 100, "सेव हो गई · Downloads/UVD/" + output.getName(), saved);
+        } catch (Exception exception) {
+            // Extractor errors may include private links. Keep URLs out of system logs.
+            Log.w("UVD", "Download failed: " + exception.getClass().getSimpleName());
+            result = new State(false, -1,
+                    "डाउनलोड पूरा नहीं हुआ। लिंक, इंटरनेट और चुनी हुई क्वालिटी जाँचकर फिर कोशिश करें।", null);
+        } finally {
+            clean(directory);
+        }
+        State finished = result;
+        getMainExecutor().execute(() -> {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+            state = finished;
+        });
+    }
+
+    private void updateProgress(int percent) {
+        String label = percent == 100 ? "फ़ाइल तैयार कर रहे हैं…" : "डाउनलोड हो रहा है · " + percent + "%";
+        State current = new State(true, percent == 100 ? -1 : percent, label, null);
+        state = current;
+        getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(current));
+    }
+
+    private File makeMp3(File source, int bitrate) throws IOException, InterruptedException {
+        String name = source.getName();
+        int dot = name.lastIndexOf('.');
+        File folder = new File(source.getParentFile(), "converted");
+        if (!folder.mkdir()) throw new IOException("Cannot make conversion directory");
+        File output = new File(folder, (dot > 0 ? name.substring(0, dot) : name) + ".mp3");
+
+        // These paths are laid out by the pinned youtubedl-android FFmpeg package.
+        File binary = new File(getApplicationInfo().nativeLibraryDir, "libffmpeg.so");
+        File lib = new File(getNoBackupFilesDir(), "youtubedl-android/packages/ffmpeg/usr/lib");
+        ProcessBuilder command = new ProcessBuilder(binary.getAbsolutePath(), "-nostdin", "-hide_banner",
+                "-loglevel", "error", "-i", source.getAbsolutePath(), "-map", "0:a:0",
+                "-c:a", "libmp3lame", "-b:a", bitrate + "k", output.getAbsolutePath());
+        command.environment().put("LD_LIBRARY_PATH", lib.getAbsolutePath());
+        Process conversion = command.redirectErrorStream(true).start();
+        try {
+            try (InputStream messages = conversion.getInputStream()) {
+                byte[] buffer = new byte[4096];
+                while (messages.read(buffer) != -1) {
+                    // Drain the pipe. Conversion messages can include private file titles.
+                }
+            }
+            if (conversion.waitFor() != 0 || output.length() == 0) {
+                throw new IOException("MP3 conversion failed");
+            }
+            return output;
+        } finally {
+            conversion.destroy();
+        }
+    }
+
+    private Uri saveToDownloads(File file) throws IOException {
+        String name = file.getName();
+        int dot = name.lastIndexOf('.');
+        String extension = dot >= 0 ? name.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+        String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
+        ContentValues entry = new ContentValues();
+        entry.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+        entry.put(MediaStore.MediaColumns.MIME_TYPE, mime == null ? "application/octet-stream" : mime);
+        entry.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/UVD");
+        entry.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+        ContentResolver resolver = getContentResolver();
+        Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, entry);
+        if (uri == null) throw new IOException("Downloads folder unavailable");
+        boolean saved = false;
+        try {
+            try (OutputStream output = resolver.openOutputStream(uri, "w")) {
+                if (output == null) throw new IOException("Cannot open download file");
+                Files.copy(file.toPath(), output);
+            }
+            ContentValues complete = new ContentValues();
+            complete.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            if (resolver.update(uri, complete, null, null) != 1) {
+                throw new IOException("Cannot publish download");
+            }
+            saved = true;
+            return uri;
+        } finally {
+            if (!saved) resolver.delete(uri, null, null);
+        }
+    }
+
+    private static void clean(File path) {
+        File[] children = path.listFiles();
+        if (children != null) {
+            for (File child : children) clean(child);
+        }
+        if (path.exists() && !path.delete()) Log.w("UVD", "Cannot clear temporary download");
+    }
+}
