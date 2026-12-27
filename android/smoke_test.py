@@ -216,7 +216,8 @@ def main():
                 check_file("uvd-after-skip.mp4", workspace)
                 assert not file_ready("uvd-skip.mp4"), "Skipped file must not be published"
 
-                share("uvd-audio")
+                adb("shell", "am", "force-stop", "com.ajeetyadav.uvd")
+                adb("shell", "am", "start", "-n", "com.ajeetyadav.uvd/.MainActivity")
                 tap(wait_for_text("थीम"))
                 tap(wait_for_text("डार्क"))
                 tap(wait_for_text("लाइट"))
