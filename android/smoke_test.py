@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import struct
 import tempfile
 import threading
 import time
@@ -61,14 +62,18 @@ def tap(node):
     adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
 
 
-def tap_visible(text):
+def visible_node(text):
     try:
-        tap(wait_for_text(text, timeout=5))
+        return wait_for_text(text, timeout=5)
     except AssertionError:
         width, height = map(int, re.findall(r"(\d+)x(\d+)", adb("shell", "wm size"))[-1])
         adb("shell", "input", "swipe", str(width // 2), str(height * 3 // 4),
             str(width // 2), str(height // 3), "430")
-        tap(wait_for_text(text))
+        return wait_for_text(text)
+
+
+def tap_visible(text):
+    tap(visible_node(text))
 
 
 def share(name):
@@ -79,7 +84,7 @@ def share(name):
 
 
 def check_file(name, workspace, audio_rate=None):
-    wait_for_text(f"सेव हो गई · Downloads/UVD/{name}", timeout=50)
+    visible_node(f"सेव हो गई · Downloads/UVD/{name}")
     local = workspace / name
     adb("pull", f"/sdcard/Download/UVD/{name}", str(local))
     data = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-of", "json", str(local)))
@@ -147,6 +152,10 @@ def main():
         run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=480x360:rate=30",
             "-t", "9", "-c:v", "libx264", "-preset", "ultrafast", "-movflags", "+faststart",
             str(workspace / "uvd-video.mp4"))
+        with (workspace / "uvd-video.mp4").open("ab") as video:
+            padding = 1536 * 1024
+            video.write(struct.pack(">I4s", padding + 8, b"free"))
+            video.write(bytes(padding))
         expected_video = hashlib.sha256((workspace / "uvd-video.mp4").read_bytes()).hexdigest()
         handler = functools.partial(ResumableVideo, directory=tmp)
         with http.server.ThreadingHTTPServer(("127.0.0.1", 8765), handler) as server:
@@ -183,6 +192,7 @@ def main():
                 tap(wait_for_text("कार्ड"))
                 tap(wait_for_text("कॉम्पैक्ट"))
                 tap(wait_for_text("लागू करें"))
+                wait_for_text("थीम")
                 preferences = adb("shell", "run-as", "com.ajeetyadav.uvd", "cat", "shared_prefs/appearance.xml")
                 assert 'name="mode" value="1"' in preferences, preferences
                 assert 'name="layout" value="1"' in preferences, preferences

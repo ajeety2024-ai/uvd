@@ -66,8 +66,11 @@ public final class MainActivity extends Activity {
     private ImageView thumbnail;
     private VideoView player;
     private LinearLayout previewCard;
+    private LinearLayout manager;
     private UvdTheme theme;
     private boolean audio;
+    private boolean wasBusy;
+    private boolean wasPausable;
     private int videoSelection;
     private int audioSelection;
     private boolean changingFormat;
@@ -181,7 +184,7 @@ public final class MainActivity extends Activity {
         add(formats, download);
         add(page, formats);
 
-        LinearLayout manager = card();
+        manager = card();
         add(manager, text("Download Manager", 19, true));
         status = text("", 14, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -444,6 +447,7 @@ public final class MainActivity extends Activity {
         try {
             startForegroundService(work);
             download.setEnabled(false);
+            scroll.post(() -> scroll.smoothScrollTo(0, manager.getBottom()));
         } catch (IllegalStateException exception) {
             status.setText("डाउनलोड शुरू नहीं हुआ। फिर से दबाएँ।");
         }
@@ -490,8 +494,14 @@ public final class MainActivity extends Activity {
         if (!state.message.contentEquals(status.getText())) status.setText(state.message);
         open.setVisibility(state.file == null ? View.GONE : View.VISIBLE);
         pause.setVisibility(state.canPause || state.paused ? View.VISIBLE : View.GONE);
-        pause.setText(state.paused ? "Resume" : "Pause");
+        String pauseLabel = state.paused ? "Resume" : "Pause";
+        if (!pauseLabel.contentEquals(pause.getText())) pause.setText(pauseLabel);
         discard.setVisibility(state.paused ? View.VISIBLE : View.GONE);
+        if ((state.busy && !wasBusy) || (state.canPause && !wasPausable)) {
+            scroll.post(() -> scroll.smoothScrollTo(0, manager.getBottom()));
+        }
+        wasBusy = state.busy;
+        wasPausable = state.canPause;
     }
 
     private void showAppearance() {

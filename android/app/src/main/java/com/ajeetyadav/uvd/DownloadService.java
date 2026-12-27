@@ -184,7 +184,9 @@ public final class DownloadService extends Service {
                 String limit = height == 0 ? "" : "[height<=" + height + "]";
                 request.addOption("-f", "bestvideo" + limit + "[ext=mp4]+bestaudio[ext=m4a]"
                         + "/best" + limit + "[ext=mp4]"
-                        + "/bestvideo" + limit + "+bestaudio/best" + limit);
+                        + "/bestvideo" + limit + "+bestaudio/best" + limit)
+                        .addOption("--merge-output-format", "mp4")
+                        .addOption("--remux-video", "mp4");
             }
 
             synchronized (transferLock) {
