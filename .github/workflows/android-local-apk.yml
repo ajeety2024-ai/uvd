@@ -74,5 +74,5 @@ jobs:
           target: ${{ matrix.target }}
           disable-animations: true
           script: |
-            adb install android/app/build/outputs/apk/debug/app-debug.apk
-            python3 android/smoke_test.py
+            adb install ${{ matrix.api == 26 && '-g' || '' }} android/app/build/outputs/apk/debug/app-debug.apk
+            UVD_STORAGE_PREGRANTED=${{ matrix.api == 26 }} python3 android/smoke_test.py

@@ -3,6 +3,7 @@
 import functools
 import http.server
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -79,6 +80,11 @@ def check_file(name, workspace, audio_rate=None):
 
 
 def main():
+    legacy = int(adb("shell", "getprop", "ro.build.version.sdk").strip()) < 29
+    pregranted = os.environ.get("UVD_STORAGE_PREGRANTED") == "true"
+    if pregranted:
+        permissions = adb("shell", "dumpsys", "package", "com.ajeetyadav.uvd")
+        assert "android.permission.WRITE_EXTERNAL_STORAGE: granted=true" in permissions, permissions
     with tempfile.TemporaryDirectory() as tmp:
         workspace = Path(tmp)
         run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x240:r=24",
@@ -94,7 +100,7 @@ def main():
                 adb("shell", "wm", "dismiss-keyguard")
                 share("uvd-video")
                 tap(wait_for_text("डाउनलोड करें"))
-                if int(adb("shell", "getprop", "ro.build.version.sdk").strip()) < 29:
+                if legacy and not pregranted:
                     allow_storage()
                 check_file("uvd-video.mp4", workspace)
 
