@@ -81,6 +81,7 @@ def share(name):
     adb("shell", "am", "start", "-a", "android.intent.action.SEND", "-t", "text/plain",
         "--es", "android.intent.extra.TEXT", url, "-p", "com.ajeetyadav.uvd")
     wait_for_text(url)
+    wait_for_text("प्रीव्यू चलाएँ")
 
 
 def check_file(name, workspace, audio_rate=None):

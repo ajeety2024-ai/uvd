@@ -77,6 +77,7 @@ public final class MainActivity extends Activity {
     private boolean audio;
     private boolean wasBusy;
     private boolean wasPausable;
+    private boolean followManager;
     private int videoSelection;
     private int audioSelection;
     private boolean changingFormat;
@@ -220,7 +221,10 @@ public final class MainActivity extends Activity {
         queuedTitles.setVisibility(View.GONE);
         add(manager, queuedTitles);
         nextLink = button("अगला लिंक डालें", false);
-        nextLink.setOnClickListener(view -> scroll.smoothScrollTo(0, 0));
+        nextLink.setOnClickListener(view -> {
+            followManager = false;
+            scroll.smoothScrollTo(0, 0);
+        });
         add(manager, nextLink);
         add(page, manager);
 
@@ -297,7 +301,8 @@ public final class MainActivity extends Activity {
         }
         link.setText(url);
         link.setError(null);
-        scroll.post(() -> scroll.scrollTo(0, 0));
+        followManager = false;
+        scroll.post(() -> scroll.smoothScrollTo(0, 0));
         requestPreview();
     }
 
@@ -461,9 +466,11 @@ public final class MainActivity extends Activity {
         int selection = format.getSelectedItemPosition();
         work.putExtra("format", selection + (audio ? DownloadService.VIDEO_HEIGHTS.length : 0));
         try {
+            boolean starting = !DownloadService.state.busy && !DownloadService.state.paused;
+            if (starting) followManager = true;
             startForegroundService(work);
             download.setEnabled(false);
-            scroll.post(() -> scroll.smoothScrollTo(0, manager.getBottom()));
+            if (starting) scroll.post(() -> scroll.smoothScrollTo(0, manager.getBottom()));
         } catch (IllegalStateException exception) {
             status.setText("डाउनलोड शुरू नहीं हुआ। फिर से दबाएँ।");
         }
@@ -534,7 +541,7 @@ public final class MainActivity extends Activity {
         String pauseLabel = state.paused ? "Resume" : "Pause";
         if (!pauseLabel.contentEquals(pause.getText())) pause.setText(pauseLabel);
         skip.setVisibility(state.canSkip ? View.VISIBLE : View.GONE);
-        if ((state.busy && !wasBusy) || (state.canPause && !wasPausable)) {
+        if (followManager && ((state.busy && !wasBusy) || (state.canPause && !wasPausable))) {
             scroll.post(() -> scroll.smoothScrollTo(0, manager.getBottom()));
         }
         wasBusy = state.busy;
