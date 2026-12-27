@@ -15,7 +15,7 @@
         android:theme="@style/Theme.UVD">
 
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name=".DownloadFileProvider"
             android:authorities="${applicationId}.downloads"
             android:exported="false"
             android:grantUriPermissions="true">
