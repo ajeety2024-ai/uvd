@@ -158,7 +158,15 @@ final class AppUpdates {
                     Files.deleteIfExists(ready.toPath());
                     File incoming = Files.createTempFile(root.toPath(), "incoming-", ".apk").toFile();
                     try {
-                        fetch(update, incoming);
+                        for (int attempt = 1; ; attempt++) {
+                            try {
+                                fetch(update, incoming);
+                                break;
+                            } catch (IOException failure) {
+                                if (attempt == 3 || Thread.currentThread().isInterrupted()) throw failure;
+                                post(() -> paint("APK फिर से उतार रहे हैं…"));
+                            }
+                        }
                         verifyPackage(incoming, update);
                         if (Thread.currentThread().isInterrupted()) throw new IOException("Update interrupted");
                         Files.createDirectories(ready.getParentFile().toPath());

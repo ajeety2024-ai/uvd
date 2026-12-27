@@ -18,6 +18,11 @@ from smoke_test import adb, tap, wait_for_node, wait_for_text
 PACKAGE = "com.ajeetyadav.uvd"
 
 
+class UpdateServer(http.server.SimpleHTTPRequestHandler):
+    # Keep the forwarded socket open so older adb builds can drain the APK body.
+    protocol_version = "HTTP/1.1"
+
+
 def version_code():
     result = re.search(r"\bversionCode=(\d+)", adb("shell", "dumpsys", "package", PACKAGE))
     return int(result[1]) if result else None
@@ -38,7 +43,7 @@ def main(fixture):
             "size": apk.stat().st_size,
             "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
         }), encoding="utf-8")
-        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=temp)
+        handler = functools.partial(UpdateServer, directory=temp)
         with http.server.ThreadingHTTPServer(("127.0.0.1", 8765), handler) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             adb("reverse", "tcp:8765", "tcp:8765")
