@@ -26,8 +26,14 @@ jobs:
         run: gradle -p android :app:lintRelease :app:assembleRelease
       - uses: actions/upload-artifact@v4
         with:
-          name: uvd-android-unsigned
-          path: android/app/build/outputs/apk/release/app-*-release-unsigned.apk
+          name: uvd-android-arm32-unsigned
+          path: android/app/build/outputs/apk/release/*armeabi-v7a*.apk
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uvd-android-arm64-unsigned
+          path: android/app/build/outputs/apk/release/*arm64-v8a*.apk
           if-no-files-found: error
           retention-days: 3
 
