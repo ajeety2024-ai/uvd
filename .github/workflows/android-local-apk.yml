@@ -66,7 +66,14 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Build emulator APK
-        run: gradle -p android -PuvdAbi=${{ matrix.arch }} :app:assembleDebug
+        run: gradle -p android -PuvdAbi=${{ matrix.arch }} -PuvdUpdateTest=true :app:assembleDebug
+      - name: Build a higher-version update fixture
+        if: matrix.api < 29
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/uvd-base.apk"
+          gradle -p android -PuvdAbi=${{ matrix.arch }} -PuvdUpdateTest=true -PuvdUpdateFixtureVersion=361 :app:assembleDebug
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/uvd-update.apk"
+          cp "$RUNNER_TEMP/uvd-base.apk" android/app/build/outputs/apk/debug/app-debug.apk
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
@@ -76,3 +83,4 @@ jobs:
           script: |
             adb install ${{ matrix.api == 26 && '-g' || '' }} android/app/build/outputs/apk/debug/app-debug.apk
             UVD_STORAGE_PREGRANTED=${{ matrix.api == 26 }} python3 android/smoke_test.py
+            if [ "${{ matrix.api }}" -lt 29 ]; then python3 android/update_test.py "$RUNNER_TEMP/uvd-update.apk"; fi

@@ -59,6 +59,7 @@ public final class MainActivity extends Activity {
     private Button pause;
     private Button skip;
     private Button nextLink;
+    private AppUpdates updates;
     private Button videoTab;
     private Button audioTab;
     private Button play;
@@ -122,6 +123,9 @@ public final class MainActivity extends Activity {
         settings.setOnClickListener(view -> showAppearance());
         header.addView(settings);
         add(page, header);
+        Button update = button("ऐप अपडेट", false);
+        add(page, update);
+        updates = new AppUpdates(this, update);
 
         LinearLayout source = card();
         LinearLayout input = row();
@@ -277,9 +281,20 @@ public final class MainActivity extends Activity {
         super.onStop();
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        updates.onResume();
+    }
+
+    @Override protected void onPause() {
+        updates.onPause();
+        super.onPause();
+    }
+
     @Override protected void onDestroy() {
         previewVersion++;
         previewWorker.shutdownNow();
+        updates.close();
         super.onDestroy();
     }
 

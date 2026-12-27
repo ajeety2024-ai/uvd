@@ -7,6 +7,8 @@ def extractorSha256 = '64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91dd
 def extractorResources = layout.buildDirectory.dir('generated/uvdExtractor/res')
 def extractorFile = extractorResources.map { it.file('raw/ytdlp') }
 def emulatorAbi = providers.gradleProperty('uvdAbi').orNull
+def updateTest = providers.gradleProperty('uvdUpdateTest').orNull == 'true'
+def updateFixtureVersion = providers.gradleProperty('uvdUpdateFixtureVersion').orNull
 
 def prepareExtractor = tasks.register('prepareExtractor') {
     inputs.property('release', extractorRelease)
@@ -41,8 +43,10 @@ android {
         applicationId "com.ajeetyadav.uvd"
         minSdk 26
         targetSdk 34
-        versionCode 350
-        versionName "3.5.0"
+        versionCode(updateTest && updateFixtureVersion ? updateFixtureVersion.toInteger() : 360)
+        versionName "3.6.0"
+        manifestPlaceholders = [uvdTestCleartext: 'false']
+        buildConfigField 'boolean', 'UPDATE_TEST', 'false'
         ndk {
             if (emulatorAbi) {
                 abiFilters emulatorAbi
@@ -56,8 +60,17 @@ android {
             useLegacyPackaging = true
         }
     }
+    buildFeatures {
+        buildConfig true
+    }
 
     buildTypes {
+        debug {
+            if (updateTest) {
+                manifestPlaceholders = [uvdTestCleartext: 'true']
+                buildConfigField 'boolean', 'UPDATE_TEST', 'true'
+            }
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
