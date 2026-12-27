@@ -7,7 +7,9 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.net.Uri;
+import android.os.Build;
 import android.provider.Settings;
+import android.util.Log;
 import android.widget.Button;
 import android.widget.Toast;
 
@@ -174,6 +176,7 @@ final class AppUpdates {
                     if (visible) showInstaller();
                 });
             } catch (Exception failure) {
+                Log.w("UVD", "APK update failed", failure);
                 post(() -> {
                     busy = false;
                     paint(updateLabel());
@@ -230,13 +233,23 @@ final class AppUpdates {
     @SuppressWarnings("deprecation")
     private void verifyPackage(File file, Update update) throws Exception {
         PackageManager packages = activity.getPackageManager();
-        PackageInfo incoming = packages.getPackageArchiveInfo(file.getAbsolutePath(), PackageManager.GET_SIGNATURES);
-        PackageInfo installed = packages.getPackageInfo(activity.getPackageName(), PackageManager.GET_SIGNATURES);
+        int flags = Build.VERSION.SDK_INT >= 28
+                ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+        PackageInfo incoming = packages.getPackageArchiveInfo(file.getAbsolutePath(), flags);
+        PackageInfo installed = packages.getPackageInfo(activity.getPackageName(), flags);
         if (incoming == null || !activity.getPackageName().equals(incoming.packageName)
                 || incoming.versionCode != update.code || incoming.versionCode <= installed.versionCode
-                || !sameSigner(incoming.signatures, installed.signatures)) {
+                || !sameSigner(signers(incoming), signers(installed))) {
             throw new IOException("APK package, version, or signer does not match");
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Signature[] signers(PackageInfo info) {
+        if (Build.VERSION.SDK_INT >= 28) {
+            return info.signingInfo == null ? null : info.signingInfo.getApkContentsSigners();
+        }
+        return info.signatures;
     }
 
     private static boolean sameSigner(Signature[] first, Signature[] second) {

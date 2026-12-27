@@ -60,6 +60,9 @@ def main(fixture):
                     time.sleep(1)
                 assert adb("shell", "run-as", PACKAGE, "cat", "shared_prefs/appearance.xml") == prefs
                 print("APK downloaded and installed after user confirmation. Prior settings preserved.")
+            except Exception:
+                print(adb("logcat", "-d", "-s", "UVD:W", "PackageParser:W", "AndroidRuntime:E"))
+                raise
             finally:
                 adb("reverse", "--remove", "tcp:8765")
                 server.shutdown()
