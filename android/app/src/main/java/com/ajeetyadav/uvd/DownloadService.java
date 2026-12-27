@@ -73,20 +73,19 @@ public final class DownloadService extends Service {
         manager.createNotificationChannel(new NotificationChannel(
                 CHANNEL, "UVD डाउनलोड", NotificationManager.IMPORTANCE_LOW));
         state = new State(true, -1, "वीडियो की जानकारी मँगा रहे हैं…", null);
-        startForeground(NOTIFICATION, notification(state));
+        startForeground(NOTIFICATION, downloadNotification());
         new Thread(() -> fetch(url, format), "uvd-download").start();
         return START_NOT_STICKY;
     }
 
-    private Notification notification(State current) {
+    private Notification downloadNotification() {
         PendingIntent tap = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
                 PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentTitle("UVD")
-                .setContentText(current.message)
-                .setProgress(100, Math.max(0, current.percent), current.percent < 0)
-                .setOnlyAlertOnce(true)
+                .setContentText("डाउनलोड चल रहा है")
+                .setProgress(100, 0, true)
                 .setOngoing(true)
                 .setContentIntent(tap)
                 .build();
@@ -161,9 +160,7 @@ public final class DownloadService extends Service {
 
     private void updateProgress(int percent) {
         String label = percent == 100 ? "फ़ाइल तैयार कर रहे हैं…" : "डाउनलोड हो रहा है · " + percent + "%";
-        State current = new State(true, percent == 100 ? -1 : percent, label, null);
-        state = current;
-        getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(current));
+        state = new State(true, percent == 100 ? -1 : percent, label, null);
     }
 
     private File makeMp3(File source, int bitrate) throws IOException, InterruptedException {
