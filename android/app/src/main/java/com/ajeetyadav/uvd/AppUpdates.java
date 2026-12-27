@@ -92,7 +92,7 @@ final class AppUpdates {
     }
 
     void checkOnLaunch() {
-        if (prompt == null && !installPending && !waitingForPermission) check(false);
+        if (prompt == null && !promptPending && !installPending && !waitingForPermission) check(false);
     }
 
     void onResume() {
@@ -152,6 +152,7 @@ final class AppUpdates {
                 });
             } catch (Exception failure) {
                 post(() -> {
+                    available = null;
                     busy = false;
                     paint("ऐप अपडेट");
                     if (requested) notice("अपडेट की जाँच नहीं हुई। इंटरनेट देखकर फिर कोशिश करें।");
