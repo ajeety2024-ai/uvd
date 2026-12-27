@@ -1,4 +1,4 @@
-"""Exercise Share, video saving, and MP3 on an Android emulator with a synthetic clip."""
+"""Exercise phone downloads, queues and transfer controls using synthetic media."""
 
 import functools
 import hashlib
@@ -84,7 +84,11 @@ def share(name):
 
 
 def check_file(name, workspace, audio_rate=None):
-    visible_node(f"सेव हो गई · Downloads/UVD/{name}")
+    deadline = time.monotonic() + 70
+    while not file_ready(name):
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"{name} was not saved")
+        time.sleep(0.5)
     local = workspace / name
     adb("pull", f"/sdcard/Download/UVD/{name}", str(local))
     data = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-of", "json", str(local)))
@@ -95,11 +99,18 @@ def check_file(name, workspace, audio_rate=None):
                    for stream in data["streams"]), data
 
 
+def file_ready(name):
+    return subprocess.run(
+        ("adb", "shell", "test", "-s", f"/sdcard/Download/UVD/{name}"),
+        check=False, capture_output=True,
+    ).returncode == 0
+
+
 class ResumableVideo(http.server.SimpleHTTPRequestHandler):
     resume_offsets = []
 
     def send_head(self):
-        if self.path != "/uvd-video.mp4":
+        if self.path not in ("/uvd-video.mp4", "/uvd-skip.mp4"):
             return super().send_head()
         path = Path(self.translate_path(self.path))
         total = path.stat().st_size
@@ -124,7 +135,7 @@ class ResumableVideo(http.server.SimpleHTTPRequestHandler):
         return source
 
     def copyfile(self, source, outputfile):
-        if self.path != "/uvd-video.mp4":
+        if self.path not in ("/uvd-video.mp4", "/uvd-skip.mp4"):
             return super().copyfile(source, outputfile)
         try:
             while self.remaining:
@@ -133,7 +144,7 @@ class ResumableVideo(http.server.SimpleHTTPRequestHandler):
                     break
                 outputfile.write(data)
                 self.remaining -= len(data)
-                time.sleep(0.12)
+                time.sleep(0.2 if self.path == "/uvd-skip.mp4" else 0.12)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -156,6 +167,9 @@ def main():
             padding = 1536 * 1024
             video.write(struct.pack(">I4s", padding + 8, b"free"))
             video.write(bytes(padding))
+        for name in ("uvd-next.mp4", "uvd-after-skip.mp4"):
+            (workspace / name).write_bytes((workspace / "uvd-audio.mp4").read_bytes())
+        (workspace / "uvd-skip.mp4").write_bytes((workspace / "uvd-video.mp4").read_bytes())
         expected_video = hashlib.sha256((workspace / "uvd-video.mp4").read_bytes()).hexdigest()
         handler = functools.partial(ResumableVideo, directory=tmp)
         with http.server.ThreadingHTTPServer(("127.0.0.1", 8765), handler) as server:
@@ -172,18 +186,34 @@ def main():
                     allow_storage()
                 tap_visible("Pause")
                 wait_for_text("डाउनलोड रुका है")
-                previous_ranges = len(ResumableVideo.resume_offsets)
-                tap_visible("Resume")
-                check_file("uvd-video.mp4", workspace)
-                assert len(ResumableVideo.resume_offsets) > previous_ranges, "Resume restarted from zero"
-                assert hashlib.sha256((workspace / "uvd-video.mp4").read_bytes()).hexdigest() == expected_video
 
                 share("uvd-audio")
                 tap_visible("MP3 ऑडियो")
                 tap_visible("MP3 · 320 kbps")
                 tap(wait_for_text("MP3 · 192 kbps"))
-                tap_visible("डाउनलोड करें")
+                tap_visible("कतार में जोड़ें")
+                share("uvd-next")
+                tap_visible("MP4 वीडियो")
+                tap_visible("कतार में जोड़ें")
+                visible_node("कतार में · 2")
+                assert not file_ready("uvd-audio.mp3") and not file_ready("uvd-next.mp4")
+                previous_ranges = len(ResumableVideo.resume_offsets)
+                tap_visible("Resume")
+                check_file("uvd-video.mp4", workspace)
+                assert len(ResumableVideo.resume_offsets) > previous_ranges, "Resume restarted from zero"
+                assert hashlib.sha256((workspace / "uvd-video.mp4").read_bytes()).hexdigest() == expected_video
                 check_file("uvd-audio.mp3", workspace, audio_rate=192_000)
+                check_file("uvd-next.mp4", workspace)
+
+                share("uvd-skip")
+                tap_visible("डाउनलोड करें")
+                visible_node("डाउनलोड हो रहा है")
+                share("uvd-after-skip")
+                tap_visible("कतार में जोड़ें")
+                visible_node("कतार में · 1")
+                tap_visible("Skip")
+                check_file("uvd-after-skip.mp4", workspace)
+                assert not file_ready("uvd-skip.mp4"), "Skipped file must not be published"
 
                 share("uvd-audio")
                 tap(wait_for_text("थीम"))

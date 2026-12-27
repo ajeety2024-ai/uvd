@@ -38,6 +38,8 @@ import android.widget.VideoView;
 
 import java.net.URI;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -55,12 +57,16 @@ public final class MainActivity extends Activity {
     private Button download;
     private Button open;
     private Button pause;
-    private Button discard;
+    private Button skip;
+    private Button nextLink;
     private Button videoTab;
     private Button audioTab;
     private Button play;
     private ProgressBar progress;
     private TextView status;
+    private TextView activeTitle;
+    private TextView queuedTitles;
+    private List<DownloadQueue.Job> shownQueue = Collections.emptyList();
     private TextView previewTitle;
     private TextView previewDetails;
     private ImageView thumbnail;
@@ -186,6 +192,9 @@ public final class MainActivity extends Activity {
 
         manager = card();
         add(manager, text("Download Manager", 19, true));
+        activeTitle = text("", 15, true);
+        activeTitle.setMaxLines(2);
+        add(manager, activeTitle);
         status = text("", 14, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(manager, status);
@@ -200,13 +209,19 @@ public final class MainActivity extends Activity {
             else control(DownloadService.PAUSE, false);
         });
         controls.addView(pause, weight());
-        discard = button("हटाएँ", false);
-        discard.setOnClickListener(view -> control(DownloadService.DISCARD, false));
-        addNext(controls, discard);
+        skip = button("Skip", false);
+        skip.setOnClickListener(view -> control(DownloadService.SKIP, true));
+        addNext(controls, skip);
         add(manager, controls);
         open = button("सेव हुई फ़ाइल खोलें", false);
         open.setOnClickListener(view -> openFile());
         add(manager, open);
+        queuedTitles = text("", 14, false);
+        queuedTitles.setVisibility(View.GONE);
+        add(manager, queuedTitles);
+        nextLink = button("अगला लिंक डालें", false);
+        nextLink.setOnClickListener(view -> scroll.smoothScrollTo(0, 0));
+        add(manager, nextLink);
         add(page, manager);
 
         link.addTextChangedListener(new TextWatcher() {
@@ -442,6 +457,7 @@ public final class MainActivity extends Activity {
         }
         Intent work = new Intent(this, DownloadService.class);
         work.putExtra("url", url);
+        if (preview != null && url.equals(previewLink)) work.putExtra("title", preview.title);
         int selection = format.getSelectedItemPosition();
         work.putExtra("format", selection + (audio ? DownloadService.VIDEO_HEIGHTS.length : 0));
         try {
@@ -486,8 +502,29 @@ public final class MainActivity extends Activity {
     }
 
     private void render(DownloadService.State state) {
-        download.setEnabled(!state.busy && !state.paused);
+        List<DownloadQueue.Job> waiting = DownloadService.waiting;
+        boolean occupied = state.busy || state.paused;
+        String action = occupied ? "कतार में जोड़ें" : "डाउनलोड करें";
+        if (!action.contentEquals(download.getText())) download.setText(action);
+        download.setEnabled(waiting.size() < DownloadQueue.MAX_WAITING);
         download.setAlpha(download.isEnabled() ? 1f : .55f);
+        DownloadQueue.Job job = DownloadService.displayedJob;
+        if (job != null && !job.title.contentEquals(activeTitle.getText())) activeTitle.setText(job.title);
+        activeTitle.setVisibility(job == null ? View.GONE : View.VISIBLE);
+        nextLink.setVisibility(occupied ? View.VISIBLE : View.GONE);
+        if (shownQueue != waiting) {
+            shownQueue = waiting;
+            StringBuilder label = new StringBuilder("कतार में · ").append(waiting.size());
+            int shown = Math.min(5, waiting.size());
+            for (int index = 0; index < shown; index++) {
+                DownloadQueue.Job queued = waiting.get(index);
+                label.append("\n").append(index + 1).append(". ").append(queued.title)
+                        .append(" · ").append(DownloadService.FORMATS[queued.format]);
+            }
+            if (shown < waiting.size()) label.append("\nऔर ").append(waiting.size() - shown);
+            queuedTitles.setText(label);
+            queuedTitles.setVisibility(waiting.isEmpty() ? View.GONE : View.VISIBLE);
+        }
         progress.setVisibility(state.busy || (state.paused && state.percent >= 0) ? View.VISIBLE : View.GONE);
         progress.setIndeterminate(state.busy && state.percent < 0);
         if (state.percent >= 0) progress.setProgress(state.percent);
@@ -496,7 +533,7 @@ public final class MainActivity extends Activity {
         pause.setVisibility(state.canPause || state.paused ? View.VISIBLE : View.GONE);
         String pauseLabel = state.paused ? "Resume" : "Pause";
         if (!pauseLabel.contentEquals(pause.getText())) pause.setText(pauseLabel);
-        discard.setVisibility(state.paused ? View.VISIBLE : View.GONE);
+        skip.setVisibility(state.canSkip ? View.VISIBLE : View.GONE);
         if ((state.busy && !wasBusy) || (state.canPause && !wasPausable)) {
             scroll.post(() -> scroll.smoothScrollTo(0, manager.getBottom()));
         }
