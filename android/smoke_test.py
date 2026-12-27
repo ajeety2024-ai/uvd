@@ -20,8 +20,9 @@ def adb(*args):
     return run("adb", *args)
 
 
-def wait_for_text(text, timeout=60):
+def wait_for_node(matches, description, timeout=60):
     deadline = time.monotonic() + timeout
+    visible = []
     while time.monotonic() < deadline:
         subprocess.run(("adb", "shell", "uiautomator", "dump", "/sdcard/uvd-screen.xml"),
                        check=False, capture_output=True)
@@ -30,11 +31,27 @@ def wait_for_text(text, timeout=60):
         except (ET.ParseError, subprocess.CalledProcessError):
             time.sleep(0.5)
             continue
+        visible = [(node.get("text"), node.get("resource-id")) for node in tree.iter("node")
+                   if node.get("text") or node.get("resource-id")]
         for node in tree.iter("node"):
-            if text in node.attrib.get("text", ""):
+            if matches(node):
                 return node
         time.sleep(0.5)
-    raise AssertionError(f"Visible text not found: {text}")
+    raise AssertionError(f"{description} not found. Screen: {visible}")
+
+
+def wait_for_text(text, timeout=60):
+    return wait_for_node(lambda node: text in node.get("text", ""), text, timeout)
+
+
+def allow_storage():
+    allow = wait_for_node(
+        lambda node: node.get("resource-id", "").endswith(":id/permission_allow_button")
+        or (node.get("class") == "android.widget.Button" and node.get("text", "").casefold() == "allow"),
+        "Storage permission Allow button",
+        timeout=20,
+    )
+    tap(allow)
 
 
 def tap(node):
@@ -77,7 +94,7 @@ def main():
                 share("uvd-video")
                 tap(wait_for_text("डाउनलोड करें"))
                 if int(adb("shell", "getprop", "ro.build.version.sdk").strip()) < 29:
-                    tap(wait_for_text("Allow"))
+                    allow_storage()
                 check_file("uvd-video.mp4", workspace)
 
                 share("uvd-audio")
